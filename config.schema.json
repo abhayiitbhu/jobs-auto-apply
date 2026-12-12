@@ -467,9 +467,16 @@
         "max_pages": {
           "type": "integer",
           "default": 1
+        },
+        "search_urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
         }
       },
-      "description": "NaukriFiltersConfig(keywords: 'str' = '', locations: 'list[str]' = <factory>, experience_min: 'int | None' = 3, experience_max: 'int | None' = 8, salary_min_lakhs: 'float | None' = None, remote_only: 'bool' = False, quick_apply_only: 'bool' = True, sort: 'str' = 'freshness', max_job_age_days: 'int | None' = None, max_pages: 'int' = 1)"
+      "description": "NaukriFiltersConfig(keywords: 'str' = '', locations: 'list[str]' = <factory>, experience_min: 'int | None' = 3, experience_max: 'int | None' = 8, salary_min_lakhs: 'float | None' = None, remote_only: 'bool' = False, quick_apply_only: 'bool' = True, sort: 'str' = 'freshness', max_job_age_days: 'int | None' = None, max_pages: 'int' = 1, search_urls: 'list[str]' = <factory>)"
     },
     "HiristFiltersConfig": {
       "type": "object",

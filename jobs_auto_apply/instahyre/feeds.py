@@ -1354,7 +1354,9 @@ async def _wait_for_opportunities(page: Page, *, timeout_ms: int = ROW_WAIT_MS) 
     elapsed = 0
     while elapsed < timeout_ms:
         rows = await page.locator(EMPLOYER_ROW).count()
-        views = await page.locator("#interested-btn:visible, button.button-interested:visible").count()
+        views = await page.locator(
+            "#interested-btn:visible, button.button-interested:visible, button.btn-interested:visible"
+        ).count()
         fetching = await page.locator(".page-banner .loading:visible").count()
         if rows > 0 or views > 0:
             logger.info("Employer rows loaded: %d (%d view buttons)", rows, views)

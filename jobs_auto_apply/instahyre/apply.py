@@ -31,7 +31,11 @@ from .search import (
 
 logger = logging.getLogger("job_apply")
 
-APPLY_MODAL = ".application-modal.candidate-apply-modal, .modal.in, .modal.show, [role='dialog'], .apply-modal"
+# The Apply/Not-interested action bar lives in the outer .application-modal-block, not in
+# the inner .application-modal / .apply-modal boxes (those hold only the job panels).
+# Several empty .application-modal-block shells exist in the DOM; only the live one has
+# the .bar-actions bar, so key on that (`.last` is used to pick the topmost modal).
+APPLY_MODAL = ".application-modal-block:has(.bar-actions), .modal.in, .modal.show, [role='dialog']"
 
 
 def _instahyre_delay_ms(config: AppConfig) -> int:

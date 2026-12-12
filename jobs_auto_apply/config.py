@@ -114,6 +114,9 @@ class NaukriFiltersConfig(JsonSchemaMixin):
     sort: str = "freshness"  # freshness | date | newest | relevance
     max_job_age_days: int | None = None  # e.g. 7 → "Last 7 days" in Freshness filter
     max_pages: int = 1  # scroll batches on single Aurus SRP (scroll → collect → apply)
+    # Explicit SRP URLs, searched in order (each one scrolled + applied). When empty,
+    # a single search is built from keywords/locations/experience.
+    search_urls: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -561,6 +564,7 @@ def _naukri_filters(data: dict[str, Any]) -> NaukriFiltersConfig:
         sort=str(data.get("sort", "freshness")),
         max_job_age_days=data.get("max_job_age_days"),
         max_pages=int(data.get("max_pages", 1)),
+        search_urls=[str(u) for u in data.get("search_urls") or []],
     )
 
 

@@ -118,6 +118,7 @@ PLATFORM_CHOICES = (
     "naukri",
     "hirist",
     "instahyre",
+    "cookie",  # naukri + hirist + instahyre (cookie-based, no Chrome profile)
     "all",
 )
 
@@ -145,6 +146,8 @@ def _enabled_platforms(config: AppConfig, platform: str) -> list[str]:
     }
     if platform == "all":
         return [name for name, enabled in mapping.items() if enabled]
+    if platform == "cookie":
+        return [name for name, enabled in mapping.items() if enabled and name in PARALLEL_COOKIE_PLATFORMS]
     if not mapping.get(platform):
         return []
     return [platform]
@@ -1230,9 +1233,16 @@ async def _run_naukri(config: AppConfig, applied_ids: set[str]) -> int:
     async with naukri_session(config) as (_, context, page):
         reconcile_applied_jobs(config.applied_jobs_path)
         await sync_naukri_resume_if_due(config, page=page)
-        await naukri_go_to_search_page(page, filters)
         if config.application.pipeline_apply:
-            return await run_naukri_pipeline(page, context, config, applied_ids)
+            total = 0
+            for url in filters.search_urls or [None]:
+                if url:
+                    console.print(f"\n[bold cyan]Naukri search: {url}[/bold cyan]")
+                await naukri_go_to_search_page(page, filters, url)
+                total += await run_naukri_pipeline(page, context, config, applied_ids)
+                applied_ids = load_applied_jobs(config.applied_jobs_path)
+            return total
+        await naukri_go_to_search_page(page, filters, (filters.search_urls or [None])[0])
         per_batch_limit = scrape_limit(config.application.max_jobs_per_run, multiplier=3)
         max_batches = max(1, filters.max_pages)
         total = 0
@@ -1295,12 +1305,10 @@ async def _run_hirist(config: AppConfig, applied_ids: set[str]) -> int:
             jobs = await hirist_collect_jobs(page, limit)
             return await _apply_list("Hirist", jobs, applied_ids, config, hirist_apply_batch, page, context)
 
-        # Collect every listing across all feed pages/URLs into one deduped list
-        # first, then apply in a single batch. One large batch keeps the parallel
-        # apply workers saturated (no per-page drain stalls) and lets dedup +
-        # already-applied/skip filtering + the run cap apply globally.
+        # Apply each feed page as soon as it is collected so applications start
+        # immediately instead of waiting for every page of every feed URL.
         session_seen: set[str] = set()
-        all_jobs: list[JobListing] = []
+        total = 0
         async for _feed_url, page_num, jobs in iter_paginated_feed_pages(page, filters, max_pages=max_pages):
             new_jobs = [j for j in jobs if j.job_id not in session_seen]
             for job in new_jobs:
@@ -1309,25 +1317,24 @@ async def _run_hirist(config: AppConfig, applied_ids: set[str]) -> int:
                 if page_num > 1:
                     console.print(f"[dim]Hirist: no new jobs on page {page_num} — next feed/page[/dim]")
                 continue
-            all_jobs.extend(new_jobs)
             console.print(
-                f"[dim]Hirist: collected {len(new_jobs)} new on page {page_num} ({len(all_jobs)} total)[/dim]"
+                f"[dim]Hirist: collected {len(new_jobs)} new on page {page_num} "
+                f"({len(session_seen)} total) — applying[/dim]"
             )
+            total += await _apply_list(
+                f"Hirist (page {page_num})",
+                new_jobs,
+                applied_ids,
+                config,
+                hirist_apply_batch,
+                page,
+                context,
+            )
+            applied_ids = load_applied_jobs(config.applied_jobs_path)
 
-        if not all_jobs:
+        if not session_seen:
             console.print("[yellow]No Hirist listings collected.[/yellow]")
-            return 0
-
-        console.print(f"[cyan]Hirist: collected {len(all_jobs)} unique listing(s) — applying in one batch[/cyan]")
-        return await _apply_list(
-            "Hirist",
-            all_jobs,
-            applied_ids,
-            config,
-            hirist_apply_batch,
-            page,
-            context,
-        )
+        return total
 
 
 async def _run_instahyre(config: AppConfig, applied_ids: set[str]) -> int:

@@ -420,7 +420,7 @@ async def _apply_job_age_filter(page: Page, max_days: int | None) -> None:
         logger.warning("Naukri job age filter UI timed out for %s", label)
 
 
-async def go_to_search_page(page: Page, filters: NaukriFiltersConfig) -> None:
+async def go_to_search_page(page: Page, filters: NaukriFiltersConfig, url: str | None = None) -> None:
     """Navigate to a fully-filtered Naukri SRP (Aurus uses infinite scroll, not URL pages).
 
     All filters — keywords, location, experience, sort and job age — are baked
@@ -432,7 +432,7 @@ async def go_to_search_page(page: Page, filters: NaukriFiltersConfig) -> None:
     if hasattr(page, "_naukri_job_url_index"):
         delattr(page, "_naukri_job_url_index")
     ensure_url_index(page)
-    url = _search_url(filters, page=1)
+    url = url or _search_url(filters, page=1)
     await goto_settled(page, url, scroll=True)
     max_exp = _naukri_max_experience(filters)
     if max_exp is not None:

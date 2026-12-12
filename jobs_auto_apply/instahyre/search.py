@@ -15,7 +15,9 @@ from .feeds import _wait_for_opportunities, activate_feed, feeds_from_config
 logger = logging.getLogger("job_apply")
 
 EMPLOYER_ROW = "div.employer-row"
-VIEW_BUTTON = f"{EMPLOYER_ROW} #interested-btn, {EMPLOYER_ROW} button.button-interested"
+VIEW_BUTTON = (
+    f"{EMPLOYER_ROW} #interested-btn, {EMPLOYER_ROW} button.button-interested, " f"{EMPLOYER_ROW} button.btn-interested"
+)
 _VIEW_RE = re.compile(r"view\s*[»>]?", re.I)
 
 
@@ -121,7 +123,7 @@ async def click_view_at(page: Page, index: int) -> bool:
     if await rows.count() <= index:
         return False
     row = rows.nth(index)
-    btn = row.locator("#interested-btn, button.button-interested")
+    btn = row.locator("#interested-btn, button.button-interested, button.btn-interested")
     if await btn.count() > 0:
         try:
             await btn.first.click(timeout=5000)

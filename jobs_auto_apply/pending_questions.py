@@ -1641,6 +1641,7 @@ def _saved_answer_entries(base_dir: Path) -> list[dict[str, Any]]:
                 "answer": answer,
                 "company": str(entry.get("company", "")),
                 "job_title": str(entry.get("job_title", "")),
+                "reviewed": bool(entry.get("reviewed")) and entry.get("source") == "manual",
             }
         )
     return entries
@@ -1653,7 +1654,8 @@ def saved_answers_needing_review_count(base_dir: Path) -> int:
 def _answers_for_review(base_dir: Path, *, all_answers: bool) -> list[dict[str, Any]]:
     entries = _saved_answer_entries(base_dir)
     if not all_answers:
-        entries = [e for e in entries if needs_review_answer(e["question"], e["answer"])]
+        # A human-reviewed manual answer is final; don't re-flag it on heuristics alone.
+        entries = [e for e in entries if not e["reviewed"] and needs_review_answer(e["question"], e["answer"])]
     entries.sort(key=lambda e: e["question"].lower())
     return entries
 
