@@ -111,13 +111,18 @@ async def _apply_job_with_retries(
     retry_backoff_ms: int = 1500,
     label: str = "",
 ) -> bool:
+    from .pacing import pace_before_apply, raise_if_blocked, record_applied
+
     prefix = f"{label} " if label else ""
     network_retries = 0
     attempt = 0
     while attempt < max_attempts:
         attempt += 1
+        await pace_before_apply(config, job.source)
         try:
             result = await apply_one(page, context, job, config)
+            if result is False:
+                await raise_if_blocked(page, job.source)
         except ApplyBatchStopped:
             raise
         except Exception as exc:
@@ -173,6 +178,7 @@ async def _apply_job_with_retries(
             return False
 
         if result is True:
+            record_applied(config, job.source)
             record_run_attempt(job_key(job.source, job.job_id))
             return True
         if result is None:

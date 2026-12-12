@@ -17,7 +17,7 @@ from .browser import (
     hirist_session,
     instahyre_session,
     naukri_session,
-    uplers_session,
+    site_session,
     wellfound_session,
 )
 from .chrome_profile import list_chrome_profiles, resolve_chrome_profile_dir
@@ -26,7 +26,6 @@ from .config import (
     HiristFiltersConfig,
     InstahyreFiltersConfig,
     NaukriFiltersConfig,
-    UplersFiltersConfig,
     WellfoundFiltersConfig,
     load_config,
 )
@@ -89,9 +88,9 @@ from .run_issues import (
     run_issue_count,
     run_issues_summary,
 )
-from .uplers.apply import apply_batch as uplers_apply_batch
-from .uplers.search import apply_filters as uplers_apply_filters
-from .uplers.search import collect_job_listings as uplers_collect_jobs
+from .sites.generic import collect_job_listings as site_collect_jobs
+from .sites.generic import make_apply_batch as site_apply_batch
+from .sites.registry import SITE_KEYS, SITES
 from .utils import (
     JobListing,
     clear_deferred_applies,
@@ -108,41 +107,42 @@ from .wellfound.apply import ensure_resume_on_profile
 from .wellfound.pipeline import run_wellfound_pipeline
 from .wellfound.search import apply_filters as wellfound_apply_filters
 from .wellfound.search import collect_job_listings as wellfound_collect_jobs
+from .wellfound.search import iter_search_pages as wellfound_iter_search_pages
 
 logger = logging.getLogger("job_apply")
 console = Console()
 
 PLATFORM_CHOICES = (
     "wellfound",
-    "uplers",
     "naukri",
     "hirist",
     "instahyre",
+    *SITE_KEYS,  # lemon, tophire, arc, underdog, turing, toptal, lhh, naukrigulf, weekday, ...
     "cookie",  # naukri + hirist + instahyre (cookie-based, no Chrome profile)
     "all",
 )
 
 PLATFORM_APPLY = {
     "wellfound": wellfound_apply_batch,
-    "uplers": uplers_apply_batch,
     "naukri": naukri_apply_batch,
     "hirist": hirist_apply_batch,
     "instahyre": instahyre_apply_batch,
+    **{key: site_apply_batch(key) for key in SITE_KEYS},
 }
 
 
 @click.group()
 def main() -> None:
-    """Auto-apply to jobs on Wellfound, Uplers, Naukri, Hirist, and Instahyre."""
+    """Auto-apply to jobs on Wellfound, Naukri, Hirist, and Instahyre."""
 
 
 def _enabled_platforms(config: AppConfig, platform: str) -> list[str]:
     mapping = {
         "wellfound": config.wellfound.enabled,
-        "uplers": config.uplers.enabled,
         "naukri": config.naukri.enabled,
         "hirist": config.hirist.enabled,
         "instahyre": config.instahyre.enabled,
+        **{key: config.sites[key].enabled for key in SITE_KEYS},
     }
     if platform == "all":
         return [name for name, enabled in mapping.items() if enabled]
@@ -170,10 +170,10 @@ async def _run_single_platform(name: str, runner, config: AppConfig) -> int:
 async def _run_platform_batch(config: AppConfig, targets: list[str]) -> int:
     runners = [
         ("wellfound", _run_wellfound),
-        ("uplers", _run_uplers),
         ("naukri", _run_naukri),
         ("hirist", _run_hirist),
         ("instahyre", _run_instahyre),
+        *[(key, _make_site_runner(key)) for key in SITE_KEYS],
     ]
     selected = [(name, runner) for name, runner in runners if name in targets]
     if not selected:
@@ -395,7 +395,7 @@ async def _run(config_path: Path, platform: str, verbose: bool) -> None:
         if config.application.parallel_platforms and len(parallel_targets) > 1:
             console.print(
                 f"[cyan]Parallel mode: {', '.join(parallel_targets)} at the same time[/cyan]\n"
-                "[dim]Wellfound/Uplers still run one at a time (Chrome profile). "
+                "[dim]Wellfound still run one at a time (Chrome profile). "
                 "Set parallel_platforms: false to run everything sequentially.[/dim]\n"
             )
         elif platform == "all" and len(targets) > 1 and not config.application.parallel_platforms:
@@ -525,7 +525,7 @@ async def _idle_wait_handling_commands(
                     return
                 with contextlib.suppress(Exception):
                     await client.send(
-                        "You have no pending questions right now — " "I'll message you as soon as any need answering."
+                        "You have no pending questions right now — I'll message you as soon as any need answering."
                     )
                 continue
             reply_to = upd.get("reply_to")
@@ -1058,11 +1058,13 @@ class _platform_session:
     async def __aenter__(self):
         sessions = {
             "wellfound": wellfound_session,
-            "uplers": uplers_session,
             "naukri": naukri_session,
             "hirist": hirist_session,
             "instahyre": instahyre_session,
         }
+        if self.platform in SITES:
+            self._cm = site_session(self.config, self.platform)
+            return await self._cm.__aenter__()
         self._cm = sessions[self.platform](self.config)
         return await self._cm.__aenter__()
 
@@ -1077,13 +1079,9 @@ async def _collect_jobs_for_platform(platform: str, config: AppConfig, page) -> 
     if platform == "wellfound":
         filters = config.wellfound.filters
         if isinstance(filters, WellfoundFiltersConfig):
-            await wellfound_apply_filters(page, filters)
-            return await wellfound_collect_jobs(page, limit)
-    if platform == "uplers":
-        filters = config.uplers.filters
-        if isinstance(filters, UplersFiltersConfig):
-            await uplers_apply_filters(page, filters)
-            return await uplers_collect_jobs(page, limit)
+            if not filters.search_urls:
+                await wellfound_apply_filters(page, filters)
+            return await _wellfound_collect(page, filters, limit)
     if platform == "naukri":
         filters = config.naukri.filters
         if isinstance(filters, NaukriFiltersConfig):
@@ -1119,7 +1117,20 @@ async def _collect_jobs_for_platform(platform: str, config: AppConfig, page) -> 
                     skill_type_queries=filters.skill_type_queries,
                 )
             return await instahyre_collect_jobs(page, limit)
+    if platform in SITES:
+        return await site_collect_jobs(page, config, platform, limit)
     return []
+
+
+async def _wellfound_collect(page, filters: WellfoundFiltersConfig, limit: int) -> list[JobListing]:
+    """Collect Wellfound listings from the configured search URLs, or the saved profile search."""
+    if not filters.search_urls:
+        return await wellfound_collect_jobs(page, limit)
+    merged: dict[str, JobListing] = {}
+    async for _url, _page_no in wellfound_iter_search_pages(page, filters):
+        for job in await wellfound_collect_jobs(page, limit):
+            merged.setdefault(job.job_id, job)
+    return list(merged.values())
 
 
 async def _run_wellfound(config: AppConfig, applied_ids: set[str]) -> int:
@@ -1132,18 +1143,33 @@ async def _run_wellfound(config: AppConfig, applied_ids: set[str]) -> int:
     async with wellfound_session(config) as (_, context, page):
         if config.resume.sync_to_wellfound:
             await ensure_resume_on_profile(page, config.resume_path)
-        await wellfound_apply_filters(page, filters)
+        if not filters.search_urls:
+            await wellfound_apply_filters(page, filters)
 
         if config.application.pipeline_apply:
             workers = config.application.apply_workers
             console.print(f"[bold]Pipeline mode: {workers} workers scroll feed and apply in parallel[/bold]")
             if config.application.dry_run:
                 console.print("[cyan]Dry run — Wellfound submissions disabled.[/cyan]")
+            if filters.search_urls:
+                applied_total = 0
+                wf_cap = apply_cap(config.application.jobs_per_platform)
+                if wf_cap is None:
+                    wf_cap = apply_cap(config.application.max_jobs_per_run)
+                async for _url, _page_no in wellfound_iter_search_pages(page, filters):
+                    applied_total += await run_wellfound_pipeline(
+                        page, context, config, applied_ids, already_applied=applied_total
+                    )
+                    if wf_cap is not None and applied_total >= wf_cap:
+                        break
+                return applied_total
             return await run_wellfound_pipeline(page, context, config, applied_ids)
 
         raw_jobs = filter_skipped_roles(
             filter_skipped_companies(
-                await wellfound_collect_jobs(page, scrape_limit(config.application.max_jobs_per_run, multiplier=1)),
+                await _wellfound_collect(
+                    page, filters, scrape_limit(config.application.max_jobs_per_run, multiplier=1)
+                ),
                 config.profile.skip_companies,
             ),
             **role_filter_kwargs(config.profile),
@@ -1214,16 +1240,6 @@ async def _run_wellfound(config: AppConfig, applied_ids: set[str]) -> int:
             console.print("[cyan]Dry run — Wellfound submissions disabled.[/cyan]")
             return 0
         return await wellfound_apply_batch(page, context, pending, config)
-
-
-async def _run_uplers(config: AppConfig, applied_ids: set[str]) -> int:
-    filters = config.uplers.filters
-    if not isinstance(filters, UplersFiltersConfig):
-        return 0
-    async with uplers_session(config) as (_, context, page):
-        await uplers_apply_filters(page, filters)
-        jobs = await uplers_collect_jobs(page, scrape_limit(config.application.max_jobs_per_run, multiplier=3))
-        return await _apply_list("Uplers → company sites", jobs, applied_ids, config, uplers_apply_batch, page, context)
 
 
 async def _run_naukri(config: AppConfig, applied_ids: set[str]) -> int:
@@ -1337,6 +1353,21 @@ async def _run_hirist(config: AppConfig, applied_ids: set[str]) -> int:
         return total
 
 
+def _make_site_runner(key: str):
+    spec = SITES[key]
+
+    async def _run_site(config: AppConfig, applied_ids: set[str]) -> int:
+        async with site_session(config, key) as (_, context, page):
+            limit = scrape_limit(config.application.max_jobs_per_run, multiplier=3)
+            jobs = await site_collect_jobs(page, config, key, limit)
+            if not jobs:
+                console.print(f"[yellow]No {spec.label} listings collected.[/yellow]")
+                return 0
+            return await _apply_list(spec.label, jobs, applied_ids, config, site_apply_batch(key), page, context)
+
+    return _run_site
+
+
 async def _run_instahyre(config: AppConfig, applied_ids: set[str]) -> int:
     filters = config.instahyre.filters
     if not isinstance(filters, InstahyreFiltersConfig):
@@ -1422,10 +1453,10 @@ async def _login(config_path: Path, platform: str) -> None:
 
     sessions = [
         ("wellfound", config.wellfound.enabled, wellfound_session),
-        ("uplers", config.uplers.enabled, uplers_session),
         ("naukri", config.naukri.enabled, naukri_session),
         ("hirist", config.hirist.enabled, hirist_session),
         ("instahyre", config.instahyre.enabled, instahyre_session),
+        *[(key, config.sites[key].enabled, lambda cfg, key=key: site_session(cfg, key)) for key in SITE_KEYS],
     ]
     for name, enabled, session_fn in sessions:
         if platform in (name, "all") and enabled:

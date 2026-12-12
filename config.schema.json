@@ -8,11 +8,10 @@
     "cover_letter",
     "cover_note",
     "wellfound",
-    "uplers",
     "naukri",
     "hirist",
     "instahyre",
-    "workday",
+    "address",
     "llm",
     "whatsapp",
     "telegram",
@@ -45,9 +44,6 @@
     "wellfound": {
       "$ref": "#/definitions/PlatformConfig"
     },
-    "uplers": {
-      "$ref": "#/definitions/PlatformConfig"
-    },
     "naukri": {
       "$ref": "#/definitions/PlatformConfig"
     },
@@ -57,8 +53,8 @@
     "instahyre": {
       "$ref": "#/definitions/PlatformConfig"
     },
-    "workday": {
-      "$ref": "#/definitions/WorkdayConfig"
+    "address": {
+      "$ref": "#/definitions/AddressConfig"
     },
     "llm": {
       "$ref": "#/definitions/LLMConfig"
@@ -86,9 +82,16 @@
     },
     "answers": {
       "$ref": "#/definitions/AnswersPolicyConfig"
+    },
+    "sites": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/PlatformConfig"
+      },
+      "default": {}
     }
   },
-  "description": "AppConfig(user: 'UserConfig', resume: 'ResumeConfig', profile: 'ProfileConfig', compensation: 'CompensationConfig', cover_letter: 'CoverLetterConfig', cover_note: 'str', wellfound: 'PlatformConfig', uplers: 'PlatformConfig', naukri: 'PlatformConfig', hirist: 'PlatformConfig', instahyre: 'PlatformConfig', workday: 'WorkdayConfig', llm: 'LLMConfig', whatsapp: 'WhatsAppConfig', telegram: 'TelegramConfig', application: 'ApplicationConfig', browser: 'BrowserConfig', auth: 'AuthConfig', state: 'StateConfig', paths: 'PathsConfig', answers: 'AnswersPolicyConfig')",
+  "description": "AppConfig(user: 'UserConfig', resume: 'ResumeConfig', profile: 'ProfileConfig', compensation: 'CompensationConfig', cover_letter: 'CoverLetterConfig', cover_note: 'str', wellfound: 'PlatformConfig', naukri: 'PlatformConfig', hirist: 'PlatformConfig', instahyre: 'PlatformConfig', address: 'AddressConfig', llm: 'LLMConfig', whatsapp: 'WhatsAppConfig', telegram: 'TelegramConfig', application: 'ApplicationConfig', browser: 'BrowserConfig', auth: 'AuthConfig', state: 'StateConfig', paths: 'PathsConfig', answers: 'AnswersPolicyConfig', sites: 'dict[str, PlatformConfig]' = <factory>)",
   "$schema": "http://json-schema.org/draft-06/schema#",
   "definitions": {
     "UserConfig": {
@@ -219,6 +222,13 @@
           },
           "default": []
         },
+        "require_role_keywords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
         "skip_no_experience_skills": {
           "type": "array",
           "items": {
@@ -227,7 +237,7 @@
           "default": []
         }
       },
-      "description": "ProfileConfig(headline: 'str' = '', years_experience: 'int' = 0, core_skills: 'list[str]' = <factory>, target_roles: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, skip_companies: 'list[str]' = <factory>, skip_role_keywords: 'list[str]' = <factory>, keep_role_keywords: 'list[str]' = <factory>, skip_role_patterns: 'list[str]' = <factory>, skip_no_experience_skills: 'list[str]' = <factory>)"
+      "description": "ProfileConfig(headline: 'str' = '', years_experience: 'int' = 0, core_skills: 'list[str]' = <factory>, target_roles: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, skip_companies: 'list[str]' = <factory>, skip_role_keywords: 'list[str]' = <factory>, keep_role_keywords: 'list[str]' = <factory>, skip_role_patterns: 'list[str]' = <factory>, require_role_keywords: 'list[str]' = <factory>, skip_no_experience_skills: 'list[str]' = <factory>)"
     },
     "CompensationConfig": {
       "type": "object",
@@ -297,9 +307,6 @@
               "$ref": "#/definitions/WellfoundFiltersConfig"
             },
             {
-              "$ref": "#/definitions/UplersFiltersConfig"
-            },
-            {
               "$ref": "#/definitions/NaukriFiltersConfig"
             },
             {
@@ -307,11 +314,14 @@
             },
             {
               "$ref": "#/definitions/InstahyreFiltersConfig"
+            },
+            {
+              "$ref": "#/definitions/SiteFiltersConfig"
             }
           ]
         }
       },
-      "description": "PlatformConfig(enabled: 'bool', cookies_file: 'str', filters: 'WellfoundFiltersConfig | UplersFiltersConfig | NaukriFiltersConfig | HiristFiltersConfig | InstahyreFiltersConfig')"
+      "description": "PlatformConfig(enabled: 'bool', cookies_file: 'str', filters: 'WellfoundFiltersConfig | NaukriFiltersConfig | HiristFiltersConfig | InstahyreFiltersConfig | SiteFiltersConfig')"
     },
     "WellfoundFiltersConfig": {
       "type": "object",
@@ -381,48 +391,20 @@
         "sort": {
           "type": "string",
           "default": "newest"
-        }
-      },
-      "description": "WellfoundFiltersConfig(use_profile_filters: 'bool' = True, roles: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, remote_policy: 'str' = 'some', experience_levels: 'list[str]' = <factory>, job_types: 'list[str]' = <factory>, keywords: 'str' = '', skills: 'list[str]' = <factory>, salary_min: 'int | None' = None, salary_currency: 'str' = 'INR', include_no_salary: 'bool' = True, recently_active: 'str | None' = 'week', sort: 'str' = 'newest')"
-    },
-    "UplersFiltersConfig": {
-      "type": "object",
-      "properties": {
-        "keywords": {
-          "type": "string",
-          "default": ""
         },
-        "skills": {
+        "search_urls": {
           "type": "array",
           "items": {
             "type": "string"
           },
           "default": []
         },
-        "locations": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "roles": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "experience_years_min": {
+        "max_pages": {
           "type": "integer",
           "default": 3
-        },
-        "remote_only": {
-          "type": "boolean",
-          "default": false
         }
       },
-      "description": "UplersFiltersConfig(keywords: 'str' = '', skills: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, roles: 'list[str]' = <factory>, experience_years_min: 'int | None' = 3, remote_only: 'bool' = False)"
+      "description": "WellfoundFiltersConfig(use_profile_filters: 'bool' = True, roles: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, remote_policy: 'str' = 'some', experience_levels: 'list[str]' = <factory>, job_types: 'list[str]' = <factory>, keywords: 'str' = '', skills: 'list[str]' = <factory>, salary_min: 'int | None' = None, salary_currency: 'str' = 'INR', include_no_salary: 'bool' = True, recently_active: 'str | None' = 'week', sort: 'str' = 'newest', search_urls: 'list[str]' = <factory>, max_pages: 'int' = 3)"
     },
     "NaukriFiltersConfig": {
       "type": "object",
@@ -553,6 +535,16 @@
         "experience_years": {
           "type": "integer"
         },
+        "experience_min": {
+          "type": "integer"
+        },
+        "experience_max": {
+          "type": "integer"
+        },
+        "max_pages": {
+          "type": "integer",
+          "default": 10
+        },
         "company_size": {
           "type": "string",
           "default": "All"
@@ -583,41 +575,34 @@
           "default": {}
         }
       },
-      "description": "InstahyreFiltersConfig(search_urls: 'list[str]' = <factory>, feeds: 'list[dict[str, Any]]' = <factory>, job_functions: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, experience_years: 'int | None' = None, company_size: 'str' = 'All', default_skills: 'str' = '', job_function_aliases: 'dict[str, str]' = <factory>, skill_chip_values: 'dict[str, str]' = <factory>, skill_type_queries: 'dict[str, str]' = <factory>)"
+      "description": "InstahyreFiltersConfig(search_urls: 'list[str]' = <factory>, feeds: 'list[dict[str, Any]]' = <factory>, job_functions: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, experience_years: 'int | None' = None, experience_min: 'int | None' = None, experience_max: 'int | None' = None, max_pages: 'int' = 10, company_size: 'str' = 'All', default_skills: 'str' = '', job_function_aliases: 'dict[str, str]' = <factory>, skill_chip_values: 'dict[str, str]' = <factory>, skill_type_queries: 'dict[str, str]' = <factory>)"
     },
-    "WorkdayConfig": {
+    "SiteFiltersConfig": {
       "type": "object",
       "properties": {
-        "password": {
+        "search_urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "apply_url": {
           "type": "string",
           "default": ""
         },
-        "how_did_you_hear": {
+        "job_href_pattern": {
           "type": "string",
-          "default": "LinkedIn"
+          "default": ""
         },
-        "skip_voluntary_disclosures": {
-          "type": "boolean",
-          "default": true
-        },
-        "max_form_pages": {
+        "max_pages": {
           "type": "integer",
-          "default": 10
-        },
-        "address": {
-          "$ref": "#/definitions/WorkdayAddressConfig",
-          "default": {
-            "line1": "",
-            "city": "",
-            "state": "",
-            "postal_code": "",
-            "country": ""
-          }
+          "default": 3
         }
       },
-      "description": "WorkdayConfig(password: 'str' = '', how_did_you_hear: 'str' = 'LinkedIn', skip_voluntary_disclosures: 'bool' = True, max_form_pages: 'int' = 10, address: 'WorkdayAddressConfig' = <factory>)"
+      "description": "Filters for the generic config-driven sites (see sites/registry.py)."
     },
-    "WorkdayAddressConfig": {
+    "AddressConfig": {
       "type": "object",
       "properties": {
         "line1": {
@@ -641,7 +626,7 @@
           "default": ""
         }
       },
-      "description": "WorkdayAddressConfig(line1: 'str' = '', city: 'str' = '', state: 'str' = '', postal_code: 'str' = '', country: 'str' = '')"
+      "description": "AddressConfig(line1: 'str' = '', city: 'str' = '', state: 'str' = '', postal_code: 'str' = '', country: 'str' = '')"
     },
     "LLMConfig": {
       "type": "object",
@@ -889,11 +874,34 @@
         },
         "delay_seconds_min": {
           "type": "integer",
-          "default": 0
+          "default": 2
         },
         "delay_seconds_max": {
           "type": "integer",
-          "default": 0
+          "default": 6
+        },
+        "daily_cap_per_platform": {
+          "type": "integer",
+          "default": 300
+        },
+        "daily_caps": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "default": {}
+        },
+        "break_every_n_jobs": {
+          "type": "integer",
+          "default": 40
+        },
+        "break_seconds_min": {
+          "type": "integer",
+          "default": 30
+        },
+        "break_seconds_max": {
+          "type": "integer",
+          "default": 90
         },
         "apply_workers": {
           "type": "integer",
@@ -915,15 +923,7 @@
           "type": "boolean",
           "default": false
         },
-        "skip_external_ats": {
-          "type": "boolean",
-          "default": true
-        },
         "dry_run": {
-          "type": "boolean",
-          "default": false
-        },
-        "follow_external_from_wellfound": {
           "type": "boolean",
           "default": false
         },
@@ -982,7 +982,7 @@
           }
         }
       },
-      "description": "ApplicationConfig(jobs_per_platform: 'int' = 0, max_jobs_per_run: 'int' = 0, require_review: 'bool' = False, review_dir: 'str' = 'data/review', delay_seconds_min: 'int' = 0, delay_seconds_max: 'int' = 0, apply_workers: 'int' = 10, naukri_apply_workers: 'int' = 10, hirist_apply_workers: 'int' = 10, instahyre_apply_workers: 'int' = 5, parallel_platforms: 'bool' = False, skip_external_ats: 'bool' = True, dry_run: 'bool' = False, follow_external_from_wellfound: 'bool' = False, skip_location_blocked: 'bool' = True, skip_ineligible_salary: 'bool' = True, min_inr_salary_lpa: 'float' = 25.0, apply_retries: 'int' = 1, retry_backoff_ms: 'int' = 1500, interactive_questions: 'bool' = True, confirm_new_answers: 'bool' = True, rag_answer_questions: 'bool' = True, one_job_per_company: 'bool' = True, enrich_workers: 'int' = 4, pipeline_apply: 'bool' = True, platform_delays: 'PlatformDelaysConfig' = <factory>)"
+      "description": "ApplicationConfig(jobs_per_platform: 'int' = 0, max_jobs_per_run: 'int' = 0, require_review: 'bool' = False, review_dir: 'str' = 'data/review', delay_seconds_min: 'int' = 2, delay_seconds_max: 'int' = 6, daily_cap_per_platform: 'int' = 300, daily_caps: 'dict[str, int]' = <factory>, break_every_n_jobs: 'int' = 40, break_seconds_min: 'int' = 30, break_seconds_max: 'int' = 90, apply_workers: 'int' = 10, naukri_apply_workers: 'int' = 10, hirist_apply_workers: 'int' = 10, instahyre_apply_workers: 'int' = 5, parallel_platforms: 'bool' = False, dry_run: 'bool' = False, skip_location_blocked: 'bool' = True, skip_ineligible_salary: 'bool' = True, min_inr_salary_lpa: 'float' = 25.0, apply_retries: 'int' = 1, retry_backoff_ms: 'int' = 1500, interactive_questions: 'bool' = True, confirm_new_answers: 'bool' = True, rag_answer_questions: 'bool' = True, one_job_per_company: 'bool' = True, enrich_workers: 'int' = 4, pipeline_apply: 'bool' = True, platform_delays: 'PlatformDelaysConfig' = <factory>)"
     },
     "PlatformDelaysConfig": {
       "type": "object",

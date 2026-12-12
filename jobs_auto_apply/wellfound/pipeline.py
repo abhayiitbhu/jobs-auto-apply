@@ -104,6 +104,8 @@ async def run_wellfound_pipeline(
     context: BrowserContext,
     config: AppConfig,
     applied_ids: set[str],
+    *,
+    already_applied: int = 0,
 ) -> int:
     """
     Stream listings from the search feed while workers process jobs end-to-end.
@@ -116,6 +118,10 @@ async def run_wellfound_pipeline(
     cap = apply_cap(config.application.jobs_per_platform)
     if cap is None:
         cap = apply_cap(config.application.max_jobs_per_run)
+    if cap is not None:
+        cap = max(0, cap - already_applied)
+        if cap == 0:
+            return 0
 
     queue: asyncio.Queue[JobListing | None] = asyncio.Queue(maxsize=workers_n * 3)
     company_gate = CompanyGate(config, load_applied_companies(config.applied_jobs_path))

@@ -16,7 +16,7 @@ class JobListing:
     title: str
     company: str
     url: str
-    source: str  # wellfound | uplers
+    source: str  # platform key
     easy_apply: bool = False
     external_ats: bool = False
     external_url: str | None = None

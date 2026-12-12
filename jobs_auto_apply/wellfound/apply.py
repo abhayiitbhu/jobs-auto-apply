@@ -9,9 +9,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ..application_questions import discover_questions, fill_questions, resolve_question_answers
 from ..apply_runner import run_apply_batch
-from ..ats.apply import apply_on_company_site
 from ..config import AppConfig
-from ..cookies import is_external_career_url
 from ..cover_letter import build_cover_letter, strip_markdown_emphasis
 from ..page_load import goto_settled, prepare_interactive_page
 from ..pending_questions import queue_unanswered
@@ -193,8 +191,7 @@ async def process_wellfound_job(
 ) -> bool | None:
     """Open one job page, enrich, filter, and apply — single tab, single navigation."""
     prefix = f"{label} " if label else ""
-    use_external = config.application.follow_external_from_wellfound and job.external_ats and not job.easy_apply
-    if config.application.skip_external_ats and job.external_ats and not job.easy_apply and not use_external:
+    if job.external_ats and not job.easy_apply:
         logger.info("%sSkipping external ATS: %s", prefix, job.title)
         return None
 
@@ -248,30 +245,6 @@ async def process_wellfound_job(
         return None
 
     logger.info("%s Applying: %s @ %s", prefix.rstrip(), job.title, job.company or "?")
-
-    if use_external or (job.external_url and is_external_career_url(job.external_url)):
-        external_url = job.external_url or await _resolve_external_url_from_wellfound(page, context)
-        if external_url:
-            if config.application.dry_run:
-                logger.info("%s[DRY RUN] Would apply externally at %s", prefix, external_url)
-                if company_gate is not None:
-                    company_gate.release(job.company)
-                return None
-            success = await apply_on_company_site(page, job=job, config=config, url=external_url)
-            if success:
-                save_applied_job(
-                    config.applied_jobs_path,
-                    job_key("wellfound", job.job_id),
-                    {
-                        "source": "wellfound",
-                        "title": job.title,
-                        "company": job.company,
-                        "external_url": external_url,
-                    },
-                )
-            elif company_gate is not None:
-                company_gate.release(job.company)
-            return success
 
     if not await click_apply(page):
         await _raise_if_application_limit(page)
@@ -419,24 +392,6 @@ async def _verify_wellfound_submit(
     return False
 
 
-async def _resolve_external_url_from_wellfound(page: Page, context: BrowserContext) -> str | None:
-    link = page.get_by_role("link", name=re.compile(r"Apply", re.I))
-    if await link.count() > 0:
-        href = await link.first.get_attribute("href") or ""
-        if href.startswith("http") and is_external_career_url(href):
-            return href
-        try:
-            async with context.expect_page(timeout=10000) as pinfo:
-                await link.first.click()
-            new_page = await pinfo.value
-            await new_page.wait_for_load_state("domcontentloaded")
-            if is_external_career_url(new_page.url):
-                return new_page.url
-        except PlaywrightTimeout:
-            pass
-    return None
-
-
 async def apply_to_job(
     page: Page,
     context: BrowserContext,
@@ -444,8 +399,7 @@ async def apply_to_job(
     config: AppConfig,
 ) -> bool | None:
     """Return True if applied, None if intentionally skipped, False if failed."""
-    use_external = config.application.follow_external_from_wellfound and job.external_ats and not job.easy_apply
-    if config.application.skip_external_ats and job.external_ats and not job.easy_apply and not use_external:
+    if job.external_ats and not job.easy_apply:
         logger.info("Skipping external ATS job: %s @ %s", job.title, job.company)
         return None
 
@@ -486,21 +440,6 @@ async def apply_to_job(
     await goto_settled(page, job.url)
     await page.wait_for_timeout(2000)
     min_lpa = config.application.min_inr_salary_lpa
-
-    if use_external or (job.external_url and is_external_career_url(job.external_url)):
-        external_url = job.external_url or await _resolve_external_url_from_wellfound(page, context)
-        if external_url:
-            if config.application.dry_run:
-                logger.info("[DRY RUN] Would apply externally at %s", external_url)
-                return None
-            success = await apply_on_company_site(page, job=job, config=config, url=external_url)
-            if success:
-                save_applied_job(
-                    config.applied_jobs_path,
-                    job_key("wellfound", job.job_id),
-                    {"source": "wellfound", "title": job.title, "company": job.company, "external_url": external_url},
-                )
-            return success
 
     info = await open_and_inspect_apply_modal(page, min_inr_lpa=min_lpa)
     await _raise_if_application_limit(page)

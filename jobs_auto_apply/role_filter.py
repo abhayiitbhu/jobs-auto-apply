@@ -58,6 +58,7 @@ def role_filter_kwargs(profile) -> dict[str, object]:
         "keywords": profile.skip_role_keywords,
         "keep_keywords": profile.keep_role_keywords,
         "skip_patterns": profile.skip_role_patterns,
+        "require_keywords": profile.require_role_keywords,
     }
 
 
@@ -76,6 +77,7 @@ def should_skip_role(
     keywords: list[str] | None = None,
     keep_keywords: list[str] | None = None,
     skip_patterns: list[str] | None = None,
+    require_keywords: list[str] | None = None,
     jd: str = "",
 ) -> tuple[bool, str]:
     """Return (skip, reason).
@@ -94,6 +96,11 @@ def should_skip_role(
     # A keep-anchor rescues the title from all skip rules.
     if keep_re and keep_re.search(title):
         return False, ""
+
+    # Positive gate: with require_keywords set, a title naming none of them is not a target role.
+    require_re = _keep_regex(require_keywords)
+    if require_re and not require_re.search(title):
+        return True, f"role filter: {title!r} names no target role term"
 
     for pat in _title_patterns(
         keywords or [],
@@ -161,8 +168,9 @@ def filter_skipped_roles(
     keywords: list[str] | None = None,
     keep_keywords: list[str] | None = None,
     skip_patterns: list[str] | None = None,
+    require_keywords: list[str] | None = None,
 ) -> list[JobListing]:
-    if not keywords and not skip_patterns:
+    if not keywords and not skip_patterns and not require_keywords:
         return jobs
     kept: list[JobListing] = []
     for job in jobs:
@@ -171,6 +179,7 @@ def filter_skipped_roles(
             keywords=keywords,
             keep_keywords=keep_keywords,
             skip_patterns=skip_patterns,
+            require_keywords=require_keywords,
             jd=job.description,
         )
         if skip:
@@ -186,6 +195,7 @@ def auto_reject_skipped_roles(
     keywords: list[str] | None = None,
     keep_keywords: list[str] | None = None,
     skip_patterns: list[str] | None = None,
+    require_keywords: list[str] | None = None,
 ) -> int:
     """Mark pending review items as rejected when they match skip rules. Returns count rejected."""
     count = 0
@@ -197,6 +207,7 @@ def auto_reject_skipped_roles(
             keywords=keywords,
             keep_keywords=keep_keywords,
             skip_patterns=skip_patterns,
+            require_keywords=require_keywords,
             jd=getattr(item, "jd_excerpt", "") or "",
         )
         if skip:

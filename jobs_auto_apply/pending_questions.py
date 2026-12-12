@@ -1058,9 +1058,7 @@ async def _process_messenger_reply(
             added, duplicates = add_drop_keywords(config, drop_keyword_text)
             if added:
                 joined = ", ".join(f'"{kw}"' for kw in added)
-                message += (
-                    f"\nAdded {joined} to your drop list — " "future jobs with these in the title will be skipped."
-                )
+                message += f"\nAdded {joined} to your drop list — future jobs with these in the title will be skipped."
             if duplicates:
                 joined = ", ".join(f'"{kw}"' for kw in duplicates)
                 message += f"\n{joined} {'was' if len(duplicates) == 1 else 'were'} already in your drop list."
@@ -1227,7 +1225,7 @@ async def resend_pending_questions_via_messenger(
     if not groups:
         with contextlib.suppress(Exception):
             await client.send(
-                "You have no pending questions right now — " "I'll message you as soon as any need answering."
+                "You have no pending questions right now — I'll message you as soon as any need answering."
             )
         return 0
 

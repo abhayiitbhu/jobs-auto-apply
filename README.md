@@ -1,16 +1,17 @@
 # Jobs Auto Apply
 
-Automatically search, filter, and apply to jobs across **Wellfound**, **Uplers**, **Naukri**, **Hirist**, and **Instahyre** — including company ATS forms (Greenhouse, Lever, Workday, etc.) and recruiter screening questions, which are answered from your profile facts with an optional local LLM.
+Automatically search, filter, and apply to jobs across **Wellfound**, **Naukri**, **Hirist**, **Instahyre** and a dozen more sites — including recruiter screening questions, which are answered from your profile facts with an optional local LLM.
 
 Everything is **domain-agnostic**: the role filters, skill mappings, answer engine, and platform queries are all driven by your config/profile, so the same tool can target backend, frontend, data, design, sales, or any other role family — nothing is hard-coded to a particular profession.
 
 | Platform | Apply type |
 |----------|------------|
 | Wellfound | In-platform Easy Apply |
-| Uplers | Redirects to company ATS (Greenhouse, Workday, Lever, …) |
 | Naukri | Quick apply + chatbot screening on naukri.com |
 | Hirist | One-click apply + screening form on hirist.tech |
 | Instahyre | One-click apply on the opportunities feed |
+| TokyoDev, Japan Dev, Work at a Startup, NaukriGulf, LHH, Weekday | Generic board engine: collects job links from `search_urls`, applies on-site only; jobs that link out to a company career site are always skipped (`sites:` in config) |
+| Lemon.io, TopHire, Arc.dev, Underdog.io, Turing, Toptal | Talent networks: one-time "join" application, submitted once (`sites:` in config) |
 
 ## How it works
 
@@ -18,7 +19,7 @@ For every run the tool:
 
 1. **Searches** each enabled platform using your filters.
 2. **Filters** out already-applied jobs, skipped companies, and skipped roles.
-3. **Applies** — fills the platform form / company ATS, including resume upload and a tailored cover note.
+3. **Applies** — fills the platform's own form, including resume upload and a tailored cover note.
 4. **Answers screening questions** using the resolution order below.
 5. **Defers** anything it can't answer confidently to `data/pending_questions.json` for you to answer later (instead of guessing).
 
@@ -82,7 +83,7 @@ The entry point is `main.py`, which loads `.env` (if present) and invokes the Cl
 | `chrome-profiles` | List the Chrome profiles available on your machine. |
 | `export-cookies-help` | Print cookie-export instructions (legacy `auth.method: cookies`). |
 
-Common options: `--config <path>` (default `config.yaml`), `--platform {wellfound,uplers,naukri,hirist,instahyre,all}` (default `all`), `--verbose`.
+Common options: `--config <path>` (default `config.yaml`), `--platform {wellfound,naukri,hirist,instahyre,<site key>,all}` (default `all`), `--verbose`.
 
 ```bash
 python main.py chrome-profiles
@@ -159,7 +160,7 @@ Copy `config.example.yaml` to `config.yaml` and edit. Top-level sections:
 
 | Section | Purpose |
 |---------|---------|
-| `user` | Name, email, phone, LinkedIn/GitHub — used to fill ATS forms. `phone_country_code` (e.g. `+91`) formats the phone in cover-letter signatures; `expected_display_name` defaults to your first name. |
+| `user` | Name, email, phone, LinkedIn/GitHub — used to fill application forms. `phone_country_code` (e.g. `+91`) formats the phone in cover-letter signatures; `expected_display_name` defaults to your first name. |
 | `profile` | Core skills, roles, headline used for matching and cover notes, plus the role-filter keys (`keep_role_keywords`, `skip_role_keywords`, `skip_role_patterns`, `skip_no_experience_skills` — see "Role filtering"). |
 | `compensation` | Current/expected CTC (used for CTC questions and cover letter). |
 | `cover_letter` | Cover note mode (`dynamic` / `template`), reference letter path, and options. |
@@ -167,12 +168,12 @@ Copy `config.example.yaml` to `config.yaml` and edit. Top-level sections:
 | `paths` | Locations of `application_facts`, `user_memory.json`, `pending_questions.json`, etc. |
 | `answers` | Notice/join threshold and default experience chip options. |
 | `resume` | Resume PDF path. |
-| `wellfound`, `uplers`, `naukri`, `hirist`, `instahyre` | Per-platform `enabled` flag + filters. |
+| `wellfound`, `naukri`, `hirist`, `instahyre` | Per-platform `enabled` flag + filters. |
 | `application` | Run-wide behaviour: dry run, caps, delays, `parallel_platforms`, review gating. |
 | `llm` | Local LLM / RAG settings (models, confidence thresholds, FAISS). |
 | `telegram` | Send pending questions to a Telegram bot and read replies (official Bot API; recommended). |
 | `whatsapp` | Send pending questions to WhatsApp and read replies (unofficial WhatsApp Web; ToS/ban risk). |
-| `workday` | Credentials/answers for Workday multi-step portals. |
+| `address` | Postal address; used to answer pincode/address questions. |
 | `state` | Misc persisted run state. |
 
 ### Platform filters
@@ -180,7 +181,7 @@ Copy `config.example.yaml` to `config.yaml` and edit. Top-level sections:
 - **Naukri** — `keywords`, `locations`, `experience_max` (Naukri uses the max; `experience_min` feeds other platforms), `salary_min_lakhs`, `remote_only`, `quick_apply_only`, `sort`, `max_job_age_days`, `max_pages`
 - **Hirist** — `keywords` (list), `cities`, `experience` (`0-2`, `2-5`, `5-10`), `experience_min`/`experience_max`, or fully-formed `search_urls` (paste Hirist search links to drive the exact queries)
 - **Instahyre** — `job_functions`, `locations`, `experience_years`, `company_size`, plus a `feeds` list (see below) and optional mapping overrides (`default_skills`, `job_function_aliases`, `skill_chip_values`, `skill_type_queries`)
-- **Wellfound / Uplers** — keywords, skills, locations, roles
+- **Wellfound** — keywords, skills, locations, roles
 
 #### Instahyre feeds
 
@@ -296,31 +297,6 @@ python main.py login --platform all
 
 Session is saved to `data/sessions/`. Set `browser.use_chrome_profile: false` for this mode. Do **not** store your Gmail password in config — passkeys work in the login window. Legacy cookie mode: `auth.method: cookies` + `python main.py export-cookies-help`.
 
-## Company ATS (Uplers flow)
-
-Uplers jobs redirect to the company's career site. The tool detects the ATS and fills the form:
-
-- **Workday** (`*.myworkdayjobs.com`) — full multi-step wizard (see below)
-- Greenhouse, Lever, Ashby, SmartRecruiters, iCIMS, BambooHR, Teamtailor, Jobvite, Recruitee
-- **Generic fallback** for other career pages
-
-### Workday
-
-When a job redirects to a Workday portal, a dedicated handler accepts the cookie notice, clicks Apply → Apply Manually, signs in / creates an account (using `workday.password`), walks the wizard (My Information → Experience → Questions → Disclosures → Review) filling fields by `data-automation-id`, and submits.
-
-```yaml
-workday:
-  password: "your-workday-password"   # reused to create accounts on new company portals
-  how_did_you_hear: "LinkedIn"
-  skip_voluntary_disclosures: true
-  address:
-    city: "Bengaluru"
-    state: "Karnataka"
-    country: "India"
-```
-
-Each company has a separate Workday account tied to your email; some require manual email verification, and custom screening questions may need manual answers.
-
 ## Run platforms in parallel
 
 ```yaml
@@ -336,7 +312,7 @@ application:
 python main.py run --platform all
 ```
 
-Each cookie-based platform gets its own browser session. Wellfound/Uplers run sequentially (they share the Chrome profile).
+Each cookie-based platform gets its own browser session. Wellfound runs sequentially (they share the Chrome profile).
 
 ## Data files
 
@@ -375,7 +351,6 @@ Created under `data/` (paths configurable in `config.paths`):
 - Use a small `max_jobs_per_run` for the first live test.
 - Delays default to ~45–90s between applications.
 - Naukri has daily apply limits (~50/day on free tier).
-- Some ATS forms (CAPTCHA / custom fields) need manual completion.
 - High-volume auto-apply may violate platform ToS — use responsibly.
 
 ## Project layout
@@ -409,9 +384,7 @@ jobs-auto-apply/
     │   ├── memory_store.py      #   save/lookup saved answers
     │   ├── persist_policy.py    #   when a draft may be persisted
     │   └── …                    #   fields, validation, chips, location, etc.
-    ├── ats/                     # company ATS detection + form fill (Workday, …)
     ├── wellfound/               # search.py / apply.py / pipeline.py
-    ├── uplers/                  # search.py / apply.py
     ├── naukri/                  # search.py / apply.py / questions.py / resume sync
     ├── hirist/                  # search.py / apply.py / questions.py
     └── instahyre/               # search.py / apply.py / feeds.py
@@ -425,7 +398,5 @@ jobs-auto-apply/
 | No jobs found | Broaden keywords/filters; confirm you're logged in (`verify`). |
 | Questions keep deferring | Add the fact to `profile/application_facts.yaml`, or run `python main.py answer-questions`. |
 | LLM not used | Ensure Ollama is running and `llm.enabled: true`; check `base_url` and model names. |
-| External URL not captured | Job may use in-platform apply — apply manually. |
-| ATS submit failed | Site may use CAPTCHA or a non-standard form — apply manually. |
 | Missing email error | Set `user.email` in `config.yaml`. |
 ```

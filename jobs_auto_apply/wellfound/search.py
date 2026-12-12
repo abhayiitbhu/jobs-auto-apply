@@ -5,6 +5,7 @@ import logging
 import re
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -183,6 +184,38 @@ async def _apply_ui_filters(page: Page, filters: WellfoundFiltersConfig) -> None
                 await page.get_by_text("Newest", exact=True).first.click()
         except (PlaywrightTimeout, PlaywrightError) as exc:
             logger.warning("Could not set sort order: %s", exc)
+
+
+_PAGE_OF = re.compile(r"Page\s+(\d+)\s+of\s+(\d+)", re.I)
+
+
+def _with_page(url: str, number: int) -> str:
+    parts = urlparse(url)
+    query = parse_qs(parts.query)
+    query["page"] = [str(number)]
+    return urlunparse(parts._replace(query=urlencode(query, doseq=True)))
+
+
+async def iter_search_pages(page: Page, filters: WellfoundFiltersConfig) -> AsyncIterator[tuple[str, int]]:
+    """Load each configured listing URL, then its further result pages; yield after each load.
+
+    A role slug Wellfound does not know silently redirects to a generic location page full of
+    unrelated jobs, so a URL that did not stay on its own path is skipped rather than applied to.
+    """
+    for base in filters.search_urls:
+        wanted_path = urlparse(base).path.rstrip("/")
+        await goto_settled(page, base)
+        if urlparse(page.url).path.rstrip("/") != wanted_path:
+            logger.warning("Wellfound: %s redirected to %s — unknown role, skipping", base, page.url)
+            continue
+        match = _PAGE_OF.search(await page.evaluate("() => document.body.innerText"))
+        total_pages = int(match.group(2)) if match else 1
+        last = min(total_pages, max(1, filters.max_pages))
+        for number in range(1, last + 1):
+            if number > 1:
+                await goto_settled(page, _with_page(base, number))
+            logger.info("Wellfound listing %s — page %d of %d", base, number, total_pages)
+            yield base, number
 
 
 async def apply_filters(page: Page, filters: WellfoundFiltersConfig) -> None:

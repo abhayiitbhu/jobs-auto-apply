@@ -6,14 +6,12 @@ from pathlib import Path
 
 from playwright.async_api import Page
 
-from ..config import AppConfig, UserConfig
-from ..cookies import split_name
-from ..cover_letter import build_cover_letter, strip_markdown_emphasis
-from ..page_load import ensure_page_ready, goto_settled
-from ..resume_upload import upload_resume
-from ..utils import JobListing
-from .detector import detect_ats
-from .workday import apply_workday
+from .config import AppConfig, UserConfig
+from .cookies import split_name
+from .cover_letter import build_cover_letter, strip_markdown_emphasis
+from .page_load import ensure_page_ready, goto_settled
+from .resume_upload import upload_resume
+from .utils import JobListing
 
 logger = logging.getLogger("job_apply")
 
@@ -89,20 +87,8 @@ async def _fill_standard_fields(page: Page, user: UserConfig) -> None:
         await _fill_by_patterns(page, ["github", "git_hub", "git hub"], user.github)
 
 
-async def _open_apply_form(page: Page, ats: str) -> None:
+async def _open_apply_form(page: Page) -> None:
     await page.wait_for_timeout(1500)
-    if ats == "greenhouse":
-        await _click_first_matching(page, re.compile(r"apply for this job", re.I))
-        await page.wait_for_timeout(1000)
-        return
-    if ats == "lever":
-        await _click_first_matching(page, re.compile(r"apply for this job", re.I))
-        await page.wait_for_timeout(1000)
-        return
-    if ats == "ashby":
-        await _click_first_matching(page, re.compile(r"apply", re.I))
-        await page.wait_for_timeout(1000)
-        return
     await _click_first_matching(page, APPLY_BUTTON_RE)
 
 
@@ -118,40 +104,25 @@ async def _submit_form(page: Page) -> bool:
     return False
 
 
-async def apply_on_company_site(
-    page: Page,
-    *,
-    job: JobListing,
-    config: AppConfig,
-    url: str | None = None,
-) -> bool:
-    target_url = url or job.external_url or job.url
-    ats = detect_ats(target_url)
-
-    logger.info("Opening company career page (%s): %s", ats, target_url)
+async def apply_on_site_form(page: Page, *, job: JobListing, config: AppConfig, url: str | None = None) -> bool:
+    """Fill and submit a plain application form on the site itself (no external ATS)."""
+    target_url = url or job.url
+    logger.info("Opening application page: %s", target_url)
     await goto_settled(page, target_url)
     await ensure_page_ready(page, for_form=True)
     note = await build_cover_letter(config, job=job, page=page)
 
-    if ats == "workday":
-        if config.application.dry_run:
-            logger.info("[DRY RUN] Would run Workday apply flow at %s", target_url)
-            return False
-        return await apply_workday(page, config=config, job=job, note=note)
-
-    await _open_apply_form(page, ats)
+    await _open_apply_form(page)
 
     if config.application.dry_run:
-        logger.info("[DRY RUN] Would fill ATS form at %s", page.url)
+        logger.info("[DRY RUN] Would fill form at %s", page.url)
         return False
 
     await _fill_standard_fields(page, config.user)
     resume_ok = await _upload_resume(page, config.resume_path)
     await _fill_cover_letter(page, note)
 
-    # Some ATS use multi-step forms.
     for _ in range(3):
-        # Don't keep blindly submitting a form that wants a resume we never attached.
         requires_resume = await page.locator('input[type="file"]').count() > 0
         if requires_resume and not resume_ok:
             logger.warning("Resume field present but upload not confirmed on %s", page.url)

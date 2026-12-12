@@ -16,7 +16,7 @@ logger = logging.getLogger("job_apply")
 
 EMPLOYER_ROW = "div.employer-row"
 VIEW_BUTTON = (
-    f"{EMPLOYER_ROW} #interested-btn, {EMPLOYER_ROW} button.button-interested, " f"{EMPLOYER_ROW} button.btn-interested"
+    f"{EMPLOYER_ROW} #interested-btn, {EMPLOYER_ROW} button.button-interested, {EMPLOYER_ROW} button.btn-interested"
 )
 _VIEW_RE = re.compile(r"view\s*[»>]?", re.I)
 
@@ -233,6 +233,8 @@ async def collect_from_search_urls(
     ):
         logger.info("Instahyre feed: %s", spec.name)
         feed_key = await activate_feed(page, spec)
+        if feed_key is None:
+            continue
         for job in await collect_job_listings(page, per_feed, feed_url=feed_key):
             merged[job.job_id] = job
         if limit > 0 and len(merged) >= limit:

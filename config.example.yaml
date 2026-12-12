@@ -157,24 +157,6 @@ wellfound:
     recently_active: "week"
     sort: "newest"
 
-uplers:
-  enabled: true
-  cookies_file: "cookies.uplers.json"
-  filters:
-    keywords: "backend java python platform engineer architect"
-    skills:
-      - "Python"
-      - "Java"
-      - "AWS"
-    locations:
-      - "Remote"
-      - "India"
-    roles:
-      - "Backend Engineer"
-      - "Platform Engineer"
-    experience_years_min: 4
-    remote_only: false
-
 naukri:
   enabled: true
   cookies_file: "cookies.naukri.json"
@@ -216,30 +198,29 @@ instahyre:
   enabled: true
   cookies_file: "cookies.instahyre.json"
   filters:
-    # UI filter presets — Instahyre ignores pasted query-param URLs.
+    # Instahyre ignores pasted query-param URLs, so each feed drives the search page:
+    # skills (OR - any listed skill matches) -> Search -> sidebar facets.
+    # years = your experience (jobs whose required range includes it), job_functions and
+    # locations (city names as Instahyre spells them, e.g. Bangalore) are optional per feed.
     feeds:
       - matching: true
-      - search: true
-        skills: "java,node,python"
-        years: 3
-      - search: true
-        skills: "java,node,python"
-        years: 4
-      - search: true
-        skills: "java,node,python"
+      - name: java-y5
+        search: true
+        skills: "java,spring boot,microservices"
         years: 5
-    # Or legacy URL list (parsed into the same feeds):
-    # search_urls:
-    #   - "https://www.instahyre.com/candidate/opportunities/?matching=true"
-    # Legacy UI filters (used when search_urls is empty):
+      - name: python-y5
+        search: true
+        skills: "python,fastapi,django"
+        years: 5
+    # Default job functions for feeds (sidebar "Job Function" facet).
     job_functions:
       - "Backend Development"
       - "Full-Stack Development"
       - "Other Software Development"
-    locations:
-      - "Bengaluru"
-      - "Remote"
-    experience_years: 5
+    # Skip a job whose required experience is outside this window, before applying.
+    experience_min: 4
+    experience_max: 8
+    max_pages: 10            # result pages (30 jobs each) walked per feed
     company_size: "All"
 
 application:
@@ -247,11 +228,16 @@ application:
   max_jobs_per_run: 0
   require_review: false       # true = manual approve via review; false = auto apply on run
   review_dir: "data/review"
-  delay_seconds_min: 2
-  delay_seconds_max: 5
-  apply_workers: 3
-  naukri_apply_workers: 5
-  hirist_apply_workers: 5
+  delay_seconds_min: 2         # jittered gap between apply STARTS per platform (workers overlap, so this rarely limits speed)
+  delay_seconds_max: 6
+  daily_cap_per_platform: 300  # 0 = unlimited
+  daily_caps: {}               # per-platform override, e.g. {naukri: 150, wellfound: 40}
+  break_every_n_jobs: 40
+  break_seconds_min: 30
+  break_seconds_max: 90
+  apply_workers: 4
+  naukri_apply_workers: 4
+  hirist_apply_workers: 4
   instahyre_apply_workers: 3
   parallel_platforms: false    # one platform at a time on 16GB unified memory
   pipeline_apply: true         # Naukri + Wellfound: scroll while workers apply
@@ -261,8 +247,6 @@ application:
     hirist_step_ms: 300
     naukri_chatbot_step_ms: 300
     naukri_chip_poll_ms: 100
-  skip_external_ats: true
-  follow_external_from_wellfound: false
   skip_location_blocked: true
   skip_ineligible_salary: true
   min_inr_salary_lpa: 25
@@ -318,21 +302,15 @@ llm:
   embeddings_model: sentence-transformers/all-MiniLM-L6-v2
   faiss_index_dir: data/faiss
 
-workday:
-  password: ""
-  how_did_you_hear: "LinkedIn"
-  skip_voluntary_disclosures: true
-  max_form_pages: 10
-  address:
-    line1: ""
-    city: ""
-    state: ""
-    postal_code: ""
-    country: ""
-
+address:
+  line1: ""
+  city: ""
+  state: ""
+  postal_code: ""
+  country: ""
 browser:
   headless: false
-  slow_mo_ms: 0                  # 0 = fastest; use 50–100 if clicks miss
+  slow_mo_ms: 40                 # small per-action delay; 0 = instant robotic clicks (bot signal)
   use_chrome_profile: true
   chrome_user_data_dir: ""
   chrome_profile_name: "Default"
@@ -382,3 +360,25 @@ state:
   # learned answers (user_memory) and the drop-keyword blocklist are kept.
   purge_enabled: true
   purge_interval_days: 7
+
+# ---------------------------------------------------------------------------
+# Generic sites. All default to disabled. Each uses cookies.<key>.json or a
+# browser login (auth.method). URLs/patterns are best-effort defaults - override
+# per site. Board sites: collect job links from search_urls and apply (on-site or
+# via the company ATS). Talent sites (lemon, tophire, arc, underdog, turing,
+# toptal): one-time "join the network" application, submitted once.
+# Run one with: python main.py run --platform tokyodev
+# ---------------------------------------------------------------------------
+sites:
+  tokyodev:       {enabled: false, filters: {search_urls: ["https://www.tokyodev.com/jobs"]}}
+  japandev:       {enabled: false, filters: {search_urls: ["https://japan-dev.com/jobs"]}}
+  workatastartup: {enabled: false, filters: {search_urls: ["https://www.workatastartup.com/jobs"]}}
+  naukrigulf:     {enabled: false, filters: {search_urls: ["https://www.naukrigulf.com/software-engineer-jobs"]}}
+  lhh:            {enabled: false, filters: {search_urls: []}}      # paste your LHH search URL(s)
+  weekday:        {enabled: false, filters: {search_urls: []}}      # paste your Weekday feed URL(s)
+  lemon:          {enabled: false}
+  tophire:        {enabled: false}
+  arc:            {enabled: false}
+  underdog:       {enabled: false}
+  turing:         {enabled: false}
+  toptal:         {enabled: false}

@@ -118,6 +118,17 @@ def _draft_is_fillable(
         return True
     threshold = effective_persist_threshold(config, label)
     if src == "RAG":
+        # Fill bar is separate from the persist bar: rule answers from facts/config
+        # are fine to fill for this job even though they are not saved to memory.
+        # Only skill-based heuristic guesses (resume keyword matching) stay gated.
+        import re as _re
+
+        from ..question_groups import classify_question
+
+        if not classify_question(label).startswith("skill") and not _re.search(
+            r"\b(worked with|hands[\s-]?on|experience|exp)\b", label, _re.I
+        ):
+            return True
         stored = draft.canonical or canonicalize_stored_answer(label, draft.fill or "", field, config)
         return rag_rule_persist_confidence(config, question=label, field=field, answer=stored) >= threshold
     return draft.confidence >= threshold

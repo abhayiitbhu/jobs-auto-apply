@@ -135,7 +135,6 @@ dmypy.json
 config.yaml
 profile/
 cookies.wellfound.json
-cookies.uplers.json
 cookies.naukri.json
 cookies.hirist.json
 cookies.instahyre.json
@@ -166,3 +165,14 @@ litellm/.env
 litellm/litellm.db
 data/resume_text.cache.txt
 .playwright/
+
+# Personal data (never commit)
+*.pdf
+*.docx
+data/*
+!data/.gitkeep
+cookies.*.json
+!cookies.*.example.json
+config.yaml
+profile/
+*.log

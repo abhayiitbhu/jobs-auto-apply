@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jobs-auto-apply"
 version = "0.2.0"
-description = "Auto-apply to jobs on Wellfound, Uplers, Naukri, Hirist, and Instahyre with review-first workflow"
+description = "Auto-apply to jobs on Wellfound, Naukri, Hirist, and Instahyre with review-first workflow"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

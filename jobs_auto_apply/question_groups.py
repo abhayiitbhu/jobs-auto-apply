@@ -256,7 +256,11 @@ GROUP_DEFS: tuple[QuestionGroupDef, ...] = (
             re.compile(r"total experience in (it|the industry|industry)"),
             re.compile(r"total years of experience in it\b"),
             re.compile(r"total experience in it\b"),
-            re.compile(r"^total experience\?"),
+            re.compile(r"^total experience\??$"),
+            re.compile(
+                r"^(?:what(?: s| is) your |may i know |please (?:mention|state|specify|share|provide) (?:your )?|your )?"
+                r"total (?:years? of )?(?:overall |work |it )?experience(?: in years)?$"
+            ),
         ),
     ),
     QuestionGroupDef(

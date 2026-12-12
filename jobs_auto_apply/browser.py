@@ -75,7 +75,7 @@ def _session_path(config: AppConfig, platform: str) -> Path:
 def _cookie_matches_host(cookie_domain: str, host: str) -> bool:
     """True when a stored cookie's domain applies to the active platform's host.
 
-    Cookie domains may carry a leading dot (``.uplers.com``); a cookie set for a
+    Cookie domains may carry a leading dot (``.naukri.com``); a cookie set for a
     parent domain also applies to its subdomains, so match by host suffix.
     """
     cookie_domain = cookie_domain.lstrip(".").lower()
@@ -93,11 +93,6 @@ async def _create_ephemeral_context(
     browser = await playwright.chromium.launch(**_browser_launch_kwargs(config))
     context_kwargs: dict = {
         **_context_viewport_kwargs(config),
-        "user_agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/122.0.0.0 Safari/537.36"
-        ),
         "locale": "en-US",
     }
     if storage_path and storage_path.exists():
@@ -115,7 +110,7 @@ async def _launch_chrome_profile_context(playwright, config: AppConfig) -> Brows
     logger.info("Using Chrome profile: %s", profile_dir)
     print(
         f"\nUsing your Chrome profile: {profile_dir}\n"
-        "Google / Wellfound / Uplers cookies from this profile will be reused.\n"
+        "Google / Wellfound cookies from this profile will be reused.\n"
         "Quit Google Chrome completely (Cmd+Q) before running — do not open Chrome manually during the run.\n"
     )
 
@@ -140,6 +135,44 @@ async def _launch_chrome_profile_context(playwright, config: AppConfig) -> Brows
     context = await playwright.chromium.launch_persistent_context(**launch_kwargs)
     await context.add_init_script(STEALTH_INIT_SCRIPT)
     return context
+
+
+# Hosts that may be navigated to besides the portal itself (Google sign-in for login flows).
+_GUARD_EXTRA_HOSTS = ("google.com", "gstatic.com")
+
+
+def _registrable(host: str) -> str:
+    parts = host.lower().removeprefix("www.").split(".")
+    return ".".join(parts[-2:]) if len(parts) >= 2 else host.lower()
+
+
+async def _install_external_guard(context: BrowserContext, origin: str) -> None:
+    """Abort top-level navigations (incl. popups / new tabs) to hosts outside the portal.
+
+    Job portals redirect "Apply on company site" jobs to external ATS pages; those are never
+    filled, so block them before they load. Sub-resources and iframes are not touched.
+    """
+    allowed = {_registrable(urlparse(origin).netloc), *_GUARD_EXTRA_HOSTS}
+
+    def _is_external(url: str) -> bool:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        return _registrable(parsed.hostname or "") not in allowed
+
+    async def _handler(route) -> None:
+        request = route.request
+        try:
+            top_level = request.is_navigation_request() and request.frame.parent_frame is None
+        except Exception:
+            top_level = False
+        if top_level and _is_external(request.url):
+            logger.info("Blocked external navigation: %s", request.url[:160])
+            await route.abort()
+        else:
+            await route.continue_()
+
+    await context.route(_is_external, _handler)
 
 
 async def _save_session(context: BrowserContext, path: Path) -> None:
@@ -279,6 +312,7 @@ async def browser_session(
             except Exception as exc:
                 logger.warning("Cookie injection failed: %s", exc)
 
+        await _install_external_guard(context, origin)
         page = await _prepare_page(context, origin)
         logger.info("Opening %s and verifying session...", platform_label)
 
@@ -340,7 +374,7 @@ async def browser_session(
                 await _close_browser_context(browser, context)
                 raise RuntimeError(
                     f"Not logged in to {platform_label} via Chrome profile. "
-                    "Open Chrome, sign into Wellfound/Uplers with Google, quit Chrome, then retry."
+                    "Open Chrome, sign into Wellfound with Google, quit Chrome, then retry."
                 )
             print(
                 f"\n{platform_label} session could not be verified in the automation browser.\n"
@@ -415,23 +449,6 @@ async def wellfound_session(config: AppConfig) -> AsyncIterator[tuple[Browser | 
 
 
 @asynccontextmanager
-async def uplers_session(config: AppConfig) -> AsyncIterator[tuple[Browser | None, BrowserContext, Page]]:
-    from .uplers.auth import UPLERS_ORIGIN, inject_cookies, verify_logged_in
-
-    async with browser_session(
-        config,
-        platform="uplers",
-        origin=UPLERS_ORIGIN,
-        login_url=f"{UPLERS_ORIGIN}/talent/login",
-        cookies_path=config.cookies_path("uplers"),
-        inject_cookies_fn=inject_cookies,
-        verify_fn=verify_logged_in,
-        platform_label="Uplers",
-    ) as session:
-        yield session
-
-
-@asynccontextmanager
 async def naukri_session(config: AppConfig) -> AsyncIterator[tuple[Browser | None, BrowserContext, Page]]:
     from .naukri.auth import NAUKRI_LOGIN, NAUKRI_ORIGIN, inject_cookies, verify_logged_in
 
@@ -478,5 +495,25 @@ async def instahyre_session(config: AppConfig) -> AsyncIterator[tuple[Browser | 
         inject_cookies_fn=inject_cookies,
         verify_fn=verify_logged_in,
         platform_label="Instahyre",
+    ) as session:
+        yield session
+
+
+@asynccontextmanager
+async def site_session(config: AppConfig, key: str) -> AsyncIterator[tuple[Browser | None, BrowserContext, Page]]:
+    """Session for a generic config-driven site (see sites/registry.py)."""
+    from .sites.generic import make_inject_cookies, make_verify_logged_in
+    from .sites.registry import SITES
+
+    spec = SITES[key]
+    async with browser_session(
+        config,
+        platform=key,
+        origin=spec.origin,
+        login_url=spec.login_url or spec.origin,
+        cookies_path=config.cookies_path(key),
+        inject_cookies_fn=make_inject_cookies(spec),
+        verify_fn=make_verify_logged_in(spec),
+        platform_label=spec.label,
     ) as session:
         yield session

@@ -244,12 +244,15 @@ def _yes_no_radio_answer(
     ):
         return str(app_facts.get("f2f_interview_available", "No"))
     if re.search(
-        r"comfortable|willing|work from office|\bwfo\b|relocat|gurgaon|gurugram|bangalore|bengaluru|hyderabad|mumbai|pune|delhi|ncr|"
+        r"work from office|\bwfo\b|relocat|gurgaon|gurugram|bangalore|bengaluru|hyderabad|mumbai|pune|delhi|ncr|"
         r"mandatory to relocate|job location|open for.{0,40}location",
         norm,
+    ) or (
+        re.search(r"comfortable|willing", norm)
+        and re.search(r"location|office|city|hybrid|shift|remote|travel|days? (?:a|per) week", norm)
     ):
         return str(app_facts.get("willing_to_relocate", "Yes"))
-    if re.search(r"pf|provident|insurance|employment package", norm):
+    if re.search(r"\bpf\b|provident|insurance|employment package", norm):
         return "Yes"
     if re.search(
         r"\b(available|attend|schedule).{0,40}\binterview\b|"
@@ -296,7 +299,7 @@ def generate_rag_answer(
     if group_id == "pincode" or re.search(r"\b(pin\s*code|pincode|zip\s*code|postal\s*code)\b", norm):
         pin = str(app_facts.get("pincode", "")).strip()
         if not pin:
-            pin = str(config.workday.address.postal_code or "").strip()
+            pin = str(config.address.postal_code or "").strip()
         return pin or None
 
     if re.search(r"\bmilitary spouse\b", norm):
@@ -388,7 +391,10 @@ def generate_rag_answer(
             if decision is None:
                 return None
             return "Yes" if decision else "No"
-        if "comfortable" in norm or "willing" in norm:
+        if ("comfortable" in norm or "willing" in norm) and re.search(
+            r"location|office|relocat|city|hybrid|\bwfo\b|shift|remote|travel|days? (?:a|per) week",
+            norm,
+        ):
             return str(app_facts.get("willing_to_relocate", "Yes"))
         if re.search(
             r"\b(associated with|previously employed|employee of|military spouse)\b",
@@ -422,10 +428,12 @@ def generate_rag_answer(
                     )
                     or options[0]
                 )
-            return "No"
+            return _pick_negative_option(options)
         if len(options) == 1:
             return options[0]
-        return "all"
+        if _CONSENT_LABEL.search(question):
+            return "all"
+        return None
 
     if group_id == "compensation":
         return _current_ctc_answer(config, question)
@@ -500,7 +508,7 @@ def generate_rag_answer(
             r"comfortable|willing|work from office|\bwfo\b|relocat|mandatory to relocate|"
             r"job location|open for.{0,40}location|okay with|ok with",
             norm,
-        ):
+        ) and (not options or _yes_no_option(options)):
             relocate = str(app_facts.get("willing_to_relocate", "Yes"))
             if kind in ("radio", "checkbox_group") and options and _yes_no_option(options):
                 for opt in options:
@@ -535,13 +543,8 @@ def generate_rag_answer(
             ]
             if picked:
                 return picked[0] if kind == "radio" else ", ".join(picked)
-            relocate = str(app_facts.get("willing_to_relocate", "Yes"))
-            for opt in options:
-                if relocate.lower() in str(opt).lower():
-                    return str(opt)
-            if kind == "checkbox_group":
-                return ", ".join(options)
-            return str(options[0]) if options else relocate
+            # No listed option matches a preferred location: do not guess one.
+            return None
         prefs = app_facts.get("preferred_locations") or [facts.location.split(",")[0]]
         return ", ".join(str(p) for p in prefs)
 
@@ -612,6 +615,8 @@ def generate_rag_answer(
                     return str(opt)
         if kind == "checkbox":
             return "Yes" if has else "No"
+        if kind == "text" and not re.match(r"(do|have|are|did|is|can|will|has|how many|how much)\b", norm):
+            return None
         if has and "how many" in norm:
             return skill_years_answer(config, facts, app_facts, skill.replace("_", " "))
         return "Yes" if has else "No"

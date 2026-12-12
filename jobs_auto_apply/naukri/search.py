@@ -5,7 +5,7 @@ import hashlib
 import logging
 import re
 from typing import Any
-from urllib.parse import urlencode, urljoin
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 
 from playwright.async_api import Page, Response
 from playwright.async_api import TimeoutError as PlaywrightTimeout
@@ -84,6 +84,12 @@ _LEGACY_LINK_SELECTORS = (
     ".srp-jobtuple-wrapper a",
     ".cust-job-tuple a",
 )
+
+
+def _experience_from_url(url: str) -> int | None:
+    """The ``experience`` query value of a search URL, if it has one."""
+    values = parse_qs(urlparse(url).query).get("experience", [])
+    return int(values[0]) if values and values[0].isdigit() else None
 
 
 def _naukri_max_experience(filters: NaukriFiltersConfig) -> int | None:
@@ -434,9 +440,13 @@ async def go_to_search_page(page: Page, filters: NaukriFiltersConfig, url: str |
     ensure_url_index(page)
     url = url or _search_url(filters, page=1)
     await goto_settled(page, url, scroll=True)
-    max_exp = _naukri_max_experience(filters)
-    if max_exp is not None:
-        await _apply_experience_filter(page, max_exp)
+    # A URL that pins ?experience=N is authoritative (the SRP renders already filtered to it);
+    # re-driving the slider from the global config would override a per-URL value. Naukri's
+    # `experience` is *your* experience: results are jobs whose required range includes it.
+    if _experience_from_url(url) is None:
+        max_exp = _naukri_max_experience(filters)
+        if max_exp is not None:
+            await _apply_experience_filter(page, max_exp)
     await _apply_job_age_filter(page, filters.max_job_age_days)
     await _apply_sort_filter(page, filters.sort)
     await page.wait_for_timeout(1000)

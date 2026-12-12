@@ -51,6 +51,11 @@ class ProfileConfig(JsonSchemaMixin):
     # Extra raw regex patterns to skip (full power, matched against the title,
     # case-insensitive). Use for anything the keyword/built-in groups can't express.
     skip_role_patterns: list[str] = field(default_factory=list)
+    # Positive title gate: when non-empty, a job title must contain at least one of these
+    # (whole-word, case-insensitive) or it is skipped - protects against loosely matched
+    # search results ("Sales Manager"). Empty = no positive requirement. keep_role_keywords
+    # titles always pass.
+    require_role_keywords: list[str] = field(default_factory=list)
     # Skills/domains you have NO experience in. A job is skipped when its TITLE is
     # about one of these AND does not also name a skill you do have (core_skills /
     # skill_years > 0). Empty by default; populate it for your own field.
@@ -90,16 +95,11 @@ class WellfoundFiltersConfig(JsonSchemaMixin):
     include_no_salary: bool = True
     recently_active: str | None = "week"
     sort: str = "newest"
-
-
-@dataclass
-class UplersFiltersConfig(JsonSchemaMixin):
-    keywords: str = ""
-    skills: list[str] = field(default_factory=list)
-    locations: list[str] = field(default_factory=list)
-    roles: list[str] = field(default_factory=list)
-    experience_years_min: int | None = 3
-    remote_only: bool = False
+    # Role/location listing pages to work through instead of the profile's saved search, e.g.
+    # "https://wellfound.com/role/l/backend-engineer/india". Each is walked page by page
+    # (?page=N, ~20 jobs a page) up to max_pages. Empty = use the saved profile search.
+    search_urls: list[str] = field(default_factory=list)
+    max_pages: int = 3
 
 
 @dataclass
@@ -140,6 +140,12 @@ class InstahyreFiltersConfig(JsonSchemaMixin):
     job_functions: list[str] = field(default_factory=list)
     locations: list[str] = field(default_factory=list)
     experience_years: int | None = None
+    # Acceptable window for a job's *required* experience (years). A job asking for
+    # less than experience_min at most, or more than experience_max at least, is skipped
+    # before applying. None = no limit on that side.
+    experience_min: int | None = None
+    experience_max: int | None = None
+    max_pages: int = 10  # result pages (30 jobs each) walked per feed per run
     company_size: str = "All"  # Small, Medium, Large, All
     # --- Instahyre platform mappings (override/extend the built-in defaults so the
     # tool works for any role family, not just backend/software) ---
@@ -157,15 +163,21 @@ class InstahyreFiltersConfig(JsonSchemaMixin):
 
 
 @dataclass
+class SiteFiltersConfig(JsonSchemaMixin):
+    """Filters for the generic config-driven sites (see sites/registry.py)."""
+
+    search_urls: list[str] = field(default_factory=list)  # board sites; empty = built-in default
+    apply_url: str = ""  # talent sites: override the join/apply page
+    job_href_pattern: str = ""  # regex for job-detail links; empty = built-in default
+    max_pages: int = 3  # scroll rounds (x3) per search URL
+
+
+@dataclass
 class PlatformConfig(JsonSchemaMixin):
     enabled: bool
     cookies_file: str
     filters: (
-        WellfoundFiltersConfig
-        | UplersFiltersConfig
-        | NaukriFiltersConfig
-        | HiristFiltersConfig
-        | InstahyreFiltersConfig
+        WellfoundFiltersConfig | NaukriFiltersConfig | HiristFiltersConfig | InstahyreFiltersConfig | SiteFiltersConfig
     )
 
 
@@ -234,16 +246,21 @@ class ApplicationConfig(JsonSchemaMixin):
     max_jobs_per_run: int = 0
     require_review: bool = False
     review_dir: str = "data/review"
-    delay_seconds_min: int = 0
-    delay_seconds_max: int = 0
+    delay_seconds_min: int = 2
+    delay_seconds_max: int = 6
+    daily_cap_per_platform: int = 300
+    daily_caps: dict[str, int] = field(
+        default_factory=dict
+    )  # per-platform override, e.g. {naukri: 150}  # successful applies per platform per day; 0 = unlimited
+    break_every_n_jobs: int = 40  # longer human-like pause every N jobs per platform; 0 = off
+    break_seconds_min: int = 30
+    break_seconds_max: int = 90
     apply_workers: int = 10
     naukri_apply_workers: int = 10
     hirist_apply_workers: int = 10
     instahyre_apply_workers: int = 5  # parallel Instahyre tabs (collect+apply path)
     parallel_platforms: bool = False  # run naukri + hirist + instahyre concurrently (separate browsers)
-    skip_external_ats: bool = True
     dry_run: bool = False
-    follow_external_from_wellfound: bool = False
     skip_location_blocked: bool = True
     skip_ineligible_salary: bool = True
     min_inr_salary_lpa: float = 25.0
@@ -262,7 +279,7 @@ class ApplicationConfig(JsonSchemaMixin):
 class BrowserConfig(JsonSchemaMixin):
     headless: bool = False
     slow_mo_ms: int = 100
-    # Reuse your installed Chrome profile (already signed into Google / Wellfound / Uplers)
+    # Reuse your installed Chrome profile (already signed into Google / Wellfound)
     use_chrome_profile: bool = True
     chrome_user_data_dir: str = ""  # empty = auto-detect OS default Chrome folder
     chrome_profile_name: str = "Default"  # Default, Profile 1, Profile 2, ...
@@ -367,21 +384,12 @@ class StateConfig(JsonSchemaMixin):
 
 
 @dataclass
-class WorkdayAddressConfig(JsonSchemaMixin):
+class AddressConfig(JsonSchemaMixin):
     line1: str = ""
     city: str = ""
     state: str = ""
     postal_code: str = ""
     country: str = ""
-
-
-@dataclass
-class WorkdayConfig(JsonSchemaMixin):
-    password: str = ""  # used for sign-in / create-account on Workday career sites
-    how_did_you_hear: str = "LinkedIn"
-    skip_voluntary_disclosures: bool = True
-    max_form_pages: int = 10
-    address: WorkdayAddressConfig = field(default_factory=WorkdayAddressConfig)
 
 
 @dataclass
@@ -393,11 +401,10 @@ class AppConfig(JsonSchemaMixin):
     cover_letter: CoverLetterConfig
     cover_note: str
     wellfound: PlatformConfig
-    uplers: PlatformConfig
     naukri: PlatformConfig
     hirist: PlatformConfig
     instahyre: PlatformConfig
-    workday: WorkdayConfig
+    address: AddressConfig
     llm: LLMConfig
     whatsapp: WhatsAppConfig
     telegram: TelegramConfig
@@ -407,6 +414,7 @@ class AppConfig(JsonSchemaMixin):
     state: StateConfig
     paths: PathsConfig
     answers: AnswersPolicyConfig
+    sites: dict[str, PlatformConfig] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # base_dir is not part of the YAML config, it's derived from the config file path
@@ -490,10 +498,10 @@ class AppConfig(JsonSchemaMixin):
     def cookies_path(self, platform: str) -> Path:
         mapping = {
             "wellfound": self.wellfound.cookies_file,
-            "uplers": self.uplers.cookies_file,
             "naukri": self.naukri.cookies_file,
             "hirist": self.hirist.cookies_file,
             "instahyre": self.instahyre.cookies_file,
+            **{key: site.cookies_file for key, site in self.sites.items()},
         }
         if platform not in mapping:
             raise ValueError(f"Unknown platform: {platform}")
@@ -537,17 +545,8 @@ def _wellfound_filters(data: dict[str, Any]) -> WellfoundFiltersConfig:
         include_no_salary=bool(data.get("include_no_salary", True)),
         recently_active=data.get("recently_active"),
         sort=str(data.get("sort", "newest")),
-    )
-
-
-def _uplers_filters(data: dict[str, Any]) -> UplersFiltersConfig:
-    return UplersFiltersConfig(
-        keywords=str(data.get("keywords", "")),
-        skills=list(data.get("skills", [])),
-        locations=list(data.get("locations", [])),
-        roles=list(data.get("roles", [])),
-        experience_years_min=data.get("experience_years_min", 3),
-        remote_only=bool(data.get("remote_only", False)),
+        search_urls=[str(u) for u in data.get("search_urls", []) or []],
+        max_pages=int(data.get("max_pages", 3)),
     )
 
 
@@ -600,6 +599,13 @@ def _str_str_map(value: Any) -> dict[str, str]:
     return {str(k): str(v) for k, v in value.items()}
 
 
+def _opt_int(value: Any) -> int | None:
+    """int(value), or None for an unset/blank config value."""
+    if value is None or str(value).strip() == "":
+        return None
+    return int(value)
+
+
 def _instahyre_filters(data: dict[str, Any]) -> InstahyreFiltersConfig:
     urls = data.get("search_urls", [])
     raw_feeds = data.get("feeds", [])
@@ -610,12 +616,39 @@ def _instahyre_filters(data: dict[str, Any]) -> InstahyreFiltersConfig:
         job_functions=list(data.get("job_functions", [])),
         locations=list(data.get("locations", [])),
         experience_years=data.get("experience_years"),
+        experience_min=_opt_int(data.get("experience_min")),
+        experience_max=_opt_int(data.get("experience_max")),
+        max_pages=int(data.get("max_pages", 10)),
         company_size=str(data.get("company_size", "All")),
         default_skills=str(data.get("default_skills", "")),
         job_function_aliases=_str_str_map(data.get("job_function_aliases")),
         skill_chip_values=_str_str_map(data.get("skill_chip_values")),
         skill_type_queries=_str_str_map(data.get("skill_type_queries")),
     )
+
+
+def _site_filters(data: dict[str, Any]) -> SiteFiltersConfig:
+    return SiteFiltersConfig(
+        search_urls=[str(u) for u in data.get("search_urls", [])],
+        apply_url=str(data.get("apply_url", "")),
+        job_href_pattern=str(data.get("job_href_pattern", "")),
+        max_pages=int(data.get("max_pages", 3)),
+    )
+
+
+def _sites_config(raw: dict[str, Any]) -> dict[str, PlatformConfig]:
+    from .sites.registry import SITE_KEYS
+
+    sites_raw = _section(raw, "sites")
+    out: dict[str, PlatformConfig] = {}
+    for key in SITE_KEYS:
+        section = _section(sites_raw, key)
+        out[key] = PlatformConfig(
+            enabled=bool(section.get("enabled", False)),
+            cookies_file=str(section.get("cookies_file", f"cookies.{key}.json")),
+            filters=_site_filters(_section(section, "filters") or section),
+        )
+    return out
 
 
 def _platform_config(
@@ -647,6 +680,7 @@ def _profile_config(data: dict[str, Any]) -> ProfileConfig:
         skip_role_keywords=list(data.get("skip_role_keywords", [])),
         keep_role_keywords=list(data.get("keep_role_keywords", [])),
         skip_role_patterns=list(data.get("skip_role_patterns", [])),
+        require_role_keywords=list(data.get("require_role_keywords", [])),
         skip_no_experience_skills=list(data.get("skip_no_experience_skills", [])),
     )
 
@@ -670,20 +704,13 @@ def _cover_letter_config(data: dict[str, Any]) -> CoverLetterConfig:
     )
 
 
-def _workday_config(data: dict[str, Any]) -> WorkdayConfig:
-    addr = _section(data, "address")
-    return WorkdayConfig(
-        password=str(data.get("password", "")),
-        how_did_you_hear=str(data.get("how_did_you_hear", "LinkedIn")),
-        skip_voluntary_disclosures=bool(data.get("skip_voluntary_disclosures", True)),
-        max_form_pages=int(data.get("max_form_pages", 10)),
-        address=WorkdayAddressConfig(
-            line1=str(addr.get("line1", "")),
-            city=str(addr.get("city", "")),
-            state=str(addr.get("state", "")),
-            postal_code=str(addr.get("postal_code", "")),
-            country=str(addr.get("country", "")),
-        ),
+def _address_config(data: dict[str, Any]) -> AddressConfig:
+    return AddressConfig(
+        line1=str(data.get("line1", "")),
+        city=str(data.get("city", "")),
+        state=str(data.get("state", "")),
+        postal_code=str(data.get("postal_code", "")),
+        country=str(data.get("country", "")),
     )
 
 
@@ -776,7 +803,7 @@ def load_config(path: Path) -> AppConfig:
     browser = _section(raw, "browser")
     auth = _section(raw, "auth")
     state = _section(raw, "state")
-    workday = _workday_config(_section(raw, "workday"))
+    address = _address_config(_section(raw, "address"))
     profile = _profile_config(_section(raw, "profile"))
     compensation = _compensation_config(_section(raw, "compensation"))
     cover_letter = _cover_letter_config(_section(raw, "cover_letter"))
@@ -811,9 +838,6 @@ def load_config(path: Path) -> AppConfig:
             cookies_file=legacy_cookies,
             filters=_wellfound_filters(_section(raw, "filters")),
         )
-        uplers = _platform_config(
-            raw, "uplers", default_cookies="cookies.uplers.json", filter_fn=_uplers_filters, enabled_default=False
-        )
         naukri = _platform_config(
             raw, "naukri", default_cookies="cookies.naukri.json", filter_fn=_naukri_filters, enabled_default=False
         )
@@ -831,7 +855,6 @@ def load_config(path: Path) -> AppConfig:
         wellfound = _platform_config(
             raw, "wellfound", default_cookies="cookies.wellfound.json", filter_fn=_wellfound_filters
         )
-        uplers = _platform_config(raw, "uplers", default_cookies="cookies.uplers.json", filter_fn=_uplers_filters)
         naukri = _platform_config(raw, "naukri", default_cookies="cookies.naukri.json", filter_fn=_naukri_filters)
         hirist = _platform_config(raw, "hirist", default_cookies="cookies.hirist.json", filter_fn=_hirist_filters)
         instahyre = _platform_config(
@@ -853,11 +876,10 @@ def load_config(path: Path) -> AppConfig:
         cover_letter=cover_letter,
         cover_note=str(raw.get("cover_note", "")).strip(),
         wellfound=wellfound,
-        uplers=uplers,
         naukri=naukri,
         hirist=hirist,
         instahyre=instahyre,
-        workday=workday,
+        address=address,
         llm=llm,
         whatsapp=whatsapp,
         telegram=telegram,
@@ -866,16 +888,19 @@ def load_config(path: Path) -> AppConfig:
             max_jobs_per_run=int(application.get("max_jobs_per_run", application.get("jobs_per_platform", 0))),
             require_review=bool(application.get("require_review", False)),
             review_dir=str(application.get("review_dir", "data/review")),
-            delay_seconds_min=int(application.get("delay_seconds_min", 0)),
-            delay_seconds_max=int(application.get("delay_seconds_max", 0)),
+            delay_seconds_min=int(application.get("delay_seconds_min", 2)),
+            delay_seconds_max=int(application.get("delay_seconds_max", 6)),
+            daily_cap_per_platform=int(application.get("daily_cap_per_platform", 300)),
+            daily_caps={str(k): int(v) for k, v in (application.get("daily_caps") or {}).items()},
+            break_every_n_jobs=int(application.get("break_every_n_jobs", 40)),
+            break_seconds_min=int(application.get("break_seconds_min", 30)),
+            break_seconds_max=int(application.get("break_seconds_max", 90)),
             apply_workers=int(application.get("apply_workers", 10)),
             naukri_apply_workers=int(application.get("naukri_apply_workers", 10)),
             hirist_apply_workers=int(application.get("hirist_apply_workers", 10)),
             instahyre_apply_workers=int(application.get("instahyre_apply_workers", 5)),
             parallel_platforms=bool(application.get("parallel_platforms", False)),
-            skip_external_ats=bool(application.get("skip_external_ats", True)),
             dry_run=bool(application.get("dry_run", False)),
-            follow_external_from_wellfound=bool(application.get("follow_external_from_wellfound", False)),
             skip_location_blocked=bool(application.get("skip_location_blocked", True)),
             skip_ineligible_salary=bool(application.get("skip_ineligible_salary", True)),
             min_inr_salary_lpa=float(application.get("min_inr_salary_lpa", 25)),
@@ -910,6 +935,7 @@ def load_config(path: Path) -> AppConfig:
         ),
         paths=paths,
         answers=answers_policy,
+        sites=_sites_config(raw),
     )
     # Set base_dir explicitly
     config.base_dir = base_dir

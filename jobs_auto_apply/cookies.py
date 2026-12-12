@@ -65,12 +65,6 @@ def split_name(full_name: str) -> tuple[str, str]:
     return parts[0], " ".join(parts[1:])
 
 
-def is_external_career_url(url: str) -> bool:
-    host = urlparse(url).netloc.lower()
-    internal = ("wellfound.com", "uplers.com", "platform.uplers.com")
-    return not any(domain in host for domain in internal)
-
-
 def slugify(text: str) -> str:
     text = text.lower().strip()
     text = re.sub(r"[^a-z0-9]+", "-", text)

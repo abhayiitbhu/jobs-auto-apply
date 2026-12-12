@@ -7,10 +7,11 @@ from playwright.async_api import BrowserContext, Page
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from ..apply_runner import run_apply_batch
+from ..apply_runner import ApplyBatchStopped, run_apply_batch
 from ..config import AppConfig
 from ..limits import apply_cap
 from ..utils import JobListing, job_key, save_applied_job
+from . import ui
 from .auth import INSTAHYRE_OPPORTUNITIES
 from .feeds import (
     InstahyreFeedSpec,
@@ -19,6 +20,7 @@ from .feeds import (
     activate_feed,
     feeds_from_config,
 )
+from .relevance import JobPanel, RelevanceGate, experience_from_modal_text
 from .search import (
     EMPLOYER_ROW,
     _scroll_load_more,
@@ -42,10 +44,6 @@ def _instahyre_delay_ms(config: AppConfig) -> int:
     return config.application.platform_delays.instahyre_ms
 
 
-def _instahyre_advance_ms(config: AppConfig) -> int:
-    return config.application.platform_delays.instahyre_advance_ms
-
-
 async def _delay(page: Page, config: AppConfig) -> None:
     try:
         await page.wait_for_timeout(_instahyre_delay_ms(config))
@@ -55,7 +53,47 @@ async def _delay(page: Page, config: AppConfig) -> None:
         logger.debug("Delay interrupted: %s", exc)
 
 
+_PANEL_JS = """
+() => {
+  const root = [...document.querySelectorAll('.application-modal-block')]
+    .filter((e) => e.querySelector('.bar-actions')).pop();
+  if (!root) return null;
+  const title = root.querySelector('.profile-info h1');
+  const company = root.querySelector('.profile-info h2.company-name') || root.querySelector('.profile-info h2');
+  return {
+    title: (title?.innerText || '').trim(),
+    company: (company?.innerText || '').trim(),
+    text: root.innerText || '',
+  };
+}
+"""
+
+
+async def _read_panel(page: Page) -> JobPanel:
+    """Title, company and required experience of the job open in the modal.
+
+    The modal header has the title in an ``h1`` and the company in ``h2.company-name`` - read
+    them directly, because the old "first .company-name" lookup returned the company as the
+    title (e.g. "Senior Software Engineer @ Senior Software Engineer") and so defeated any
+    role filtering.
+    """
+    try:
+        data = await page.evaluate(_PANEL_JS)
+    except PlaywrightError:
+        data = None
+    if isinstance(data, dict) and data.get("title"):
+        title, company = str(data["title"]), str(data.get("company", ""))
+        return JobPanel(title, company, experience_from_modal_text(str(data.get("text", "")), title))
+    title, company = await _read_job_panel_legacy(page)
+    return JobPanel(title, company)
+
+
 async def _read_job_panel(page: Page) -> tuple[str, str]:
+    panel = await _read_panel(page)
+    return panel.title, panel.company
+
+
+async def _read_job_panel_legacy(page: Page) -> tuple[str, str]:
     modal = page.locator(APPLY_MODAL)
     scope = modal.last if await modal.count() > 0 else page.locator(EMPLOYER_ROW).first
     if await modal.count() == 0 and await employer_rows(page).count() == 0:
@@ -94,8 +132,23 @@ _ADVANCE_NEXT_JOB_JS = """
 """
 
 
+_ADVANCE_POLL_MS = 100
+_ADVANCE_TIMEOUT_MS = 2500
+
+
+async def _wait_for_panel_change(page: Page, before: tuple[str, str], *, timeout_ms: int) -> bool:
+    """Poll until the modal shows a different job than ``before`` (the swap takes 100-700ms)."""
+    waited = 0
+    while waited < timeout_ms:
+        await page.wait_for_timeout(_ADVANCE_POLL_MS)
+        waited += _ADVANCE_POLL_MS
+        if await _read_job_panel(page) != before:
+            return True
+    return False
+
+
 async def _advance_to_next_job(page: Page, config: AppConfig) -> bool:
-    """Move to next job in Instahyre's apply modal queue."""
+    """Move to next job in Instahyre's apply modal queue; False when the queue is exhausted."""
     modal = page.locator(".application-modal.candidate-apply-modal")
     if await modal.count() == 0:
         return False
@@ -103,23 +156,18 @@ async def _advance_to_next_job(page: Page, config: AppConfig) -> bool:
     before = await _read_job_panel(page)
     try:
         result = await page.evaluate(_ADVANCE_NEXT_JOB_JS)
-        if isinstance(result, dict) and result.get("ok"):
-            await page.wait_for_timeout(_instahyre_delay_ms(config))
-            after = await _read_job_panel(page)
-            return after != before
     except Exception:
-        pass
+        result = None
+    if isinstance(result, dict) and result.get("ok"):
+        # swipeOpp was accepted: wait for the swap rather than also pressing a key, which
+        # would advance a second time and silently skip a job.
+        return await _wait_for_panel_change(page, before, timeout_ms=_ADVANCE_TIMEOUT_MS)
 
     try:
         await page.keyboard.press("ArrowRight")
-        await page.wait_for_timeout(_instahyre_advance_ms(config))
-        after = await _read_job_panel(page)
-        if after != before:
-            return True
     except Exception:
-        pass
-
-    return False
+        return False
+    return await _wait_for_panel_change(page, before, timeout_ms=_ADVANCE_TIMEOUT_MS)
 
 
 async def _dismiss_modal(page: Page) -> None:
@@ -160,9 +208,9 @@ async def _click_apply(page: Page) -> bool:
     return False
 
 
-async def _try_apply_current(page: Page, config: AppConfig, feed_key: str) -> bool:
-    """Click Apply on the open job modal when the button is visible."""
-    title, company = await _read_job_panel(page)
+async def _try_apply_current(page: Page, config: AppConfig, feed_key: str, panel: JobPanel) -> bool:
+    """Click Apply on the open job modal (already checked relevant) when the button is visible."""
+    title, company = panel.title, panel.company
     if config.application.dry_run:
         if await _has_apply_button(page):
             logger.info("[DRY RUN] Would apply on Instahyre: %s @ %s", title, company or "?")
@@ -182,6 +230,19 @@ async def _try_apply_current(page: Page, config: AppConfig, feed_key: str) -> bo
     return True
 
 
+def _job_name_key(company: str, title: str) -> str:
+    """Stable key for a job, matching the 'Company - Title' text of its list row."""
+    return re.sub(r"[^a-z0-9]", "", f"{company} {title}".lower())
+
+
+class _FeedStopped(ApplyBatchStopped):
+    """Daily cap / block hit mid-feed; carries applies made before stopping."""
+
+    def __init__(self, reason: Exception, applied: int) -> None:
+        super().__init__(str(reason))
+        self.applied = applied
+
+
 async def _apply_chain_from_view(
     page: Page,
     config: AppConfig,
@@ -189,8 +250,14 @@ async def _apply_chain_from_view(
     *,
     cap: int | None,
     already_applied: int,
+    gate: RelevanceGate,
+    skipped: set[str],
 ) -> int:
-    """Apply through Instahyre's modal queue — advance when Apply is missing."""
+    """Walk Instahyre's modal queue: apply to relevant jobs, step past the rest.
+
+    Jobs the relevance gate rejects are added to ``skipped`` (by name) so the caller does not
+    reopen them from the top of the list on the next pass.
+    """
     applied = 0
     stuck = 0
 
@@ -198,31 +265,45 @@ async def _apply_chain_from_view(
         if cap is not None and already_applied + applied >= cap:
             break
 
-        if config.application.dry_run:
-            if await _has_apply_button(page):
-                title, company = await _read_job_panel(page)
-                logger.info("[DRY RUN] Would apply on Instahyre: %s @ %s", title, company or "?")
-            elif not await _advance_to_next_job(page, config):
-                stuck += 1
-            else:
+        if not await _has_apply_button(page):
+            if await _advance_to_next_job(page, config):
                 stuck = 0
-            if stuck >= 8:
-                break
-            continue
-
-        if await _has_apply_button(page):
-            if await _try_apply_current(page, config, feed_key):
-                applied += 1
-                stuck = 0
-                if await _advance_to_next_job(page, config):
-                    continue
-            else:
-                stuck += 1
-        elif await _advance_to_next_job(page, config):
-            stuck = 0
-            continue
-        else:
+                continue
             stuck += 1
+        else:
+            panel = await _read_panel(page)
+            reason = gate.skip_reason(panel)
+            if reason:
+                skipped.add(_job_name_key(panel.company, panel.title))
+                logger.info("Skipping Instahyre job: %s @ %s — %s", panel.title, panel.company or "?", reason)
+                if await _advance_to_next_job(page, config):
+                    stuck = 0
+                    continue
+                stuck += 1
+            elif config.application.dry_run:
+                logger.info("[DRY RUN] Would apply on Instahyre: %s @ %s", panel.title, panel.company or "?")
+                if await _advance_to_next_job(page, config):
+                    stuck = 0
+                    continue
+                stuck += 1
+            else:
+                from ..pacing import pace_before_apply, raise_if_blocked, record_applied
+
+                try:
+                    await pace_before_apply(config, "instahyre")
+                    ok = await _try_apply_current(page, config, feed_key, panel)
+                    if not ok:
+                        await raise_if_blocked(page, "instahyre")
+                except ApplyBatchStopped as exc:
+                    raise _FeedStopped(exc, applied) from exc
+                if ok:
+                    record_applied(config, "instahyre")
+                    applied += 1
+                    stuck = 0
+                    if await _advance_to_next_job(page, config):
+                        continue
+                else:
+                    stuck += 1
 
         if stuck >= 8:
             logger.info("Modal apply chain ended after %d applies on this feed segment", applied)
@@ -233,80 +314,93 @@ async def _apply_chain_from_view(
     return applied
 
 
-async def apply_feed(page: Page, spec: InstahyreFeedSpec, config: AppConfig, applied_ids: set[str]) -> int:
+_ROW_NAMES_JS = """
+() => [...document.querySelectorAll('div.employer-row')].map((row) => {
+  const name = row.querySelector('.employer-job-name .company-name');
+  const view = row.querySelector('#interested-btn, button.button-interested, button.btn-interested');
+  return { name: (name?.innerText || '').trim(), viewable: !!view && view.offsetParent !== null };
+})
+"""
+
+
+async def _first_unskipped_row(page: Page, skipped: set[str]) -> int | None:
+    """Index of the first row that still has a View button and was not rejected earlier."""
+    rows = await page.evaluate(_ROW_NAMES_JS)
+    for index, row in enumerate(rows or []):
+        if row.get("viewable") and re.sub(r"[^a-z0-9]", "", str(row.get("name", "")).lower()) not in skipped:
+            return index
+    return None
+
+
+async def apply_feed(
+    page: Page,
+    spec: InstahyreFeedSpec,
+    config: AppConfig,
+    applied_ids: set[str],
+    *,
+    gate: RelevanceGate | None = None,
+    skipped: set[str] | None = None,
+) -> int:
     feed_key = await activate_feed(page, spec)
+    if feed_key is None:
+        return 0
+    gate = gate or RelevanceGate(config)
+    skipped = skipped if skipped is not None else set()
 
     applied = 0
     cap = apply_cap(config.application.max_jobs_per_run)
-    load_rounds = 0
+    max_pages = max(1, int(getattr(config.instahyre.filters, "max_pages", 10)))
+    pages_seen = 1
+    rounds = 0
     stagnant_rounds = 0
 
-    while load_rounds < 12 and stagnant_rounds < 4:
-        # Scroll before checking view buttons — Instahyre hides buttons on applied rows
-        # but may load more rows below after scrolling.
-        before_rows = await employer_rows(page).count()
-        await _scroll_load_more(page, rounds=3)
-        after_rows = await employer_rows(page).count()
-        view_count = await view_buttons(page).count()
-
-        if view_count == 0:
-            if after_rows > before_rows:
+    while rounds < 60 and stagnant_rounds < 4:
+        rounds += 1
+        # Let lazily rendered rows appear before looking for a row to open.
+        await _scroll_load_more(page, rounds=1)
+        start = await _first_unskipped_row(page, skipped)
+        if start is None:
+            # This page holds nothing left to act on (applied rows vanish, rejected ones are
+            # remembered) - results come 30 to a page, so move to the next page.
+            if pages_seen < max_pages and await ui.next_page(page):
+                pages_seen += 1
                 stagnant_rounds = 0
-                load_rounds += 1
+                logger.info("Instahyre feed %s: page %d", spec.name, pages_seen)
                 continue
-            stagnant_rounds += 1
-            logger.info(
-                "No View buttons on feed %s (round %d, %d rows, stagnant %d/4)",
-                spec.name,
-                load_rounds + 1,
-                after_rows,
-                stagnant_rounds,
-            )
-            load_rounds += 1
-            continue
+            break
 
         logger.info(
-            "Found %d employer rows on feed %s (round %d, %d view buttons)",
-            after_rows,
+            "Found %d employer rows on feed %s (page %d, opening row %d)",
+            await employer_rows(page).count(),
             spec.name,
-            load_rounds + 1,
-            view_count,
+            pages_seen,
+            start + 1,
         )
-        if not await click_view_at(page, 0):
+        if not await click_view_at(page, start):
             logger.warning("Could not click View on feed: %s", spec.name)
             stagnant_rounds += 1
-            load_rounds += 1
             continue
 
         await page.wait_for_timeout(_instahyre_delay_ms(config))
-        segment = await _apply_chain_from_view(page, config, feed_key, cap=cap, already_applied=applied)
+        try:
+            segment = await _apply_chain_from_view(
+                page, config, feed_key, cap=cap, already_applied=applied, gate=gate, skipped=skipped
+            )
+        except _FeedStopped as exc:
+            exc.applied += applied
+            raise
         applied += segment
+        await _dismiss_modal(page)
 
         if cap is not None and applied >= cap:
             break
-
-        await _dismiss_modal(page)
-
         if segment > 0:
             stagnant_rounds = 0
-            logger.info(
-                "Applied %d on feed %s this round (%d total on feed)",
-                segment,
-                spec.name,
-                applied,
-            )
+            logger.info("Applied %d on feed %s this round (%d total on feed)", segment, spec.name, applied)
         else:
             stagnant_rounds += 1
 
-        load_rounds += 1
-
-    if stagnant_rounds >= 4:
-        logger.info(
-            "Finished feed %s after %d applies (no more actionable rows after scrolling)",
-            spec.name,
-            applied,
-        )
-
+    logger.info("Finished feed %s: %d applied, %d page(s) walked", spec.name, applied, pages_seen)
     return applied
 
 
@@ -324,6 +418,8 @@ async def apply_from_feeds(
     skill_type_queries: dict[str, str] | None = None,
 ) -> int:
     total = 0
+    gate = RelevanceGate(config)
+    skipped: set[str] = set()
     for spec in feeds_from_config(
         search_urls=search_urls,
         feed_dicts=feed_dicts,
@@ -333,7 +429,11 @@ async def apply_from_feeds(
         skill_chip_values=skill_chip_values,
         skill_type_queries=skill_type_queries,
     ):
-        total += await apply_feed(page, spec, config, applied_ids)
+        try:
+            total += await apply_feed(page, spec, config, applied_ids, gate=gate, skipped=skipped)
+        except _FeedStopped as exc:
+            logger.warning("%s — stopping Instahyre run after %d apply(ies)", exc, total + exc.applied)
+            return total + exc.applied
         cap = apply_cap(config.application.max_jobs_per_run)
         if cap is not None and total >= cap:
             break
