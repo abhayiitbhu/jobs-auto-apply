@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+# Must load first: importing rag_answers directly hits a circular import.
+import jobs_auto_apply.answers  # noqa: F401
 from jobs_auto_apply import rag_answers
 from jobs_auto_apply.answers import validation
 from jobs_auto_apply.config import load_config
