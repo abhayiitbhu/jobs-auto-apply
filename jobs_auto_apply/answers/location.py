@@ -46,7 +46,8 @@ _city_name_matches = city_name_matches
 
 
 _WHICH_LOCATION_CHOICE = re.compile(
-    r"\bwhich\b.{0,40}\b(locations?|cit(?:y|ies)|offices?)\b",
+    r"\bwhich\b.{0,40}\b(locations?|cit(?:y|ies)|offices?)\b"
+    r"|\b(?:select|choose|pick)\b.{0,30}\b(?:locations?|cit(?:y|ies))\b.{0,80}\brelocat",
     re.I,
 )
 

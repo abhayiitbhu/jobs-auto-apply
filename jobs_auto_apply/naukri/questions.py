@@ -3901,6 +3901,8 @@ async def fill_naukri_chatbot_question(
             for opt in ordered:
                 if await _click_chip(page, opt) or await _click_option_playwright(page, opt):
                     logger.info("Naukri chatbot: relocation location choice %r for %s", opt[:40], label[:50])
+                    # Checkbox-group panels need Save/Submit after ticking the city.
+                    await _click_save_if_present(page)
                     return await _advanced()
         logger.warning(
             "Naukri chatbot: no matching option for %r (options: %s)",

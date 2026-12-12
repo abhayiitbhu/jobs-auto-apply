@@ -187,6 +187,9 @@ async def _has_apply_button(page: Page) -> bool:
     return False
 
 
+_EXTERNAL_APPLY = re.compile(r"company|external|website|site|career|redirect|visit", re.I)
+
+
 async def _click_apply(page: Page) -> bool:
     scope = page.locator(APPLY_MODAL).last if await page.locator(APPLY_MODAL).count() > 0 else page
     for pattern in (r"^apply$", r"apply now", r"quick apply", r"^apply\s*»$"):
@@ -194,6 +197,10 @@ async def _click_apply(page: Page) -> bool:
         if await btn.count() > 0:
             try:
                 if await btn.first.is_visible():
+                    label = (await btn.first.inner_text()) or ""
+                    if _EXTERNAL_APPLY.search(label):
+                        logger.info("Skipping external apply button: %s", label.strip()[:60])
+                        return False
                     await btn.first.click(timeout=5000)
                     return True
             except PlaywrightTimeout:

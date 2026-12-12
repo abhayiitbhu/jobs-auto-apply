@@ -140,10 +140,16 @@ async def _launch_chrome_profile_context(playwright, config: AppConfig) -> Brows
 # Hosts that may be navigated to besides the portal itself (Google sign-in for login flows).
 _GUARD_EXTRA_HOSTS = ("google.com", "gstatic.com")
 
+# Same-portal domain aliases (Hirist serves its screening form from hirist.com).
+_GUARD_PORTAL_ALIASES = {"hirist.tech": ("hirist.com",)}
+
 
 def _registrable(host: str) -> str:
     parts = host.lower().removeprefix("www.").split(".")
     return ".".join(parts[-2:]) if len(parts) >= 2 else host.lower()
+
+
+_popup_tasks: set[asyncio.Future] = set()
 
 
 async def _install_external_guard(context: BrowserContext, origin: str) -> None:
@@ -152,7 +158,8 @@ async def _install_external_guard(context: BrowserContext, origin: str) -> None:
     Job portals redirect "Apply on company site" jobs to external ATS pages; those are never
     filled, so block them before they load. Sub-resources and iframes are not touched.
     """
-    allowed = {_registrable(urlparse(origin).netloc), *_GUARD_EXTRA_HOSTS}
+    portal = _registrable(urlparse(origin).netloc)
+    allowed = {portal, *_GUARD_PORTAL_ALIASES.get(portal, ()), *_GUARD_EXTRA_HOSTS}
 
     def _is_external(url: str) -> bool:
         parsed = urlparse(url)
@@ -173,6 +180,20 @@ async def _install_external_guard(context: BrowserContext, origin: str) -> None:
             await route.continue_()
 
     await context.route(_is_external, _handler)
+
+    def _on_page(new_page: Page) -> None:
+        # Close popups (pages with an opener) at once; the route guard only blocks their
+        # content. Worker tabs from context.new_page() have no opener and are kept.
+        async def _close_if_popup() -> None:
+            with suppress(Exception):
+                if await new_page.opener() is not None:
+                    await new_page.close()
+
+        task = asyncio.ensure_future(_close_if_popup())
+        _popup_tasks.add(task)
+        task.add_done_callback(_popup_tasks.discard)
+
+    context.on("page", _on_page)
 
 
 async def _save_session(context: BrowserContext, path: Path) -> None:
