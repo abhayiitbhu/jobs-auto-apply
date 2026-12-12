@@ -159,7 +159,7 @@ GROUP_DEFS: tuple[QuestionGroupDef, ...] = (
     QuestionGroupDef(
         "last_working_day",
         "Last working day (LWD)",
-        "Date as DD/MM/YYYY — e.g. 12/06/2026 from application_facts",
+        "Date as DD/MM/YYYY — taken from application_facts.last_working_day",
         (
             re.compile(r"last working da(?:y|te)"),
             re.compile(r"\blwd\b"),

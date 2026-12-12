@@ -13,7 +13,7 @@ from .compensation import (
     looks_like_compensation_question,
     resolve_ctc_numeric_answer,
 )
-from .config_answers import ctc_want_kind, facts_serving_notice
+from .config_answers import ctc_want_kind, facts_serving_notice, recorded_last_working_day
 from .experience import is_skill_years_question
 from .fields import (
     OPTIONAL_NAME_FIELD,
@@ -271,7 +271,10 @@ def saved_answer_fits_field(
             return False
         has_date = bool(re.search(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}", answer))
         if not facts_serving_notice(config):
-            # Not serving notice: a concrete/future LWD date overstates reality and
+            recorded = recorded_last_working_day(config)
+            if has_date and recorded:
+                return answer.strip() == recorded
+            # Not serving notice and no recorded date: a concrete/future LWD date overstates reality and
             # the fill-time guard rejects it. So a saved date does NOT cover this
             # field — force it back into the pending queue (Telegram) instead of
             # silently retrying. Only a truthful "not serving / NA / immediate"

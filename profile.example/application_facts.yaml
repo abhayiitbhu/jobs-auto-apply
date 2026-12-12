@@ -13,7 +13,7 @@ date_of_birth: ""          # e.g. "01/01/1995"
 # Notice period / availability.
 notice_period_days: 30
 serving_notice: false
-last_working_day: ""       # e.g. "31/12/2026" if you are serving notice
+last_working_day: ""       # DD/MM/YYYY, e.g. "31/12/2026"; past or future
 reason_for_change: >
   Looking for a role with broader ownership, strong engineering culture, and the
   opportunity to build and scale systems end-to-end.

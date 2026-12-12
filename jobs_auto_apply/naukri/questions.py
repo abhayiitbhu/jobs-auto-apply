@@ -1897,15 +1897,19 @@ def _normalize_dob_answer(answer: str) -> str:
 def _coerce_date_answer(label: str, answer: str, config: AppConfig | None) -> str:
     """Map prose availability answers onto DD/MM/YYYY for date pickers."""
     text = _normalize_dob_answer(answer.strip())
-    if _parse_dob_parts(text):
-        return text
-    if config is None:
-        return text
     from datetime import datetime, timedelta
 
     from ..profile.application_facts import load_application_facts
 
-    app_facts = load_application_facts(config)
+    app_facts = load_application_facts(config) if config is not None else {}
+    if _is_last_working_day_field(label):
+        recorded = _normalize_dob_answer(str(app_facts.get("last_working_day") or "").strip())
+        if _parse_dob_parts(recorded):
+            return recorded
+    if _parse_dob_parts(text):
+        return text
+    if config is None:
+        return text
     if app_facts.get("serving_notice") and app_facts.get("last_working_day"):
         lwd = _normalize_dob_answer(str(app_facts["last_working_day"]).strip())
         if _parse_dob_parts(lwd):

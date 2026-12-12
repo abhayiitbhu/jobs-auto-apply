@@ -442,7 +442,7 @@ def generate_rag_answer(
         if not app_facts.get("serving_notice"):
             if re.search(r"\belse\b|\bn/?a\b|\bright\s+na\b", norm, re.I):
                 return "NA"
-            return "Not serving notice"
+            return str(app_facts.get("last_working_day") or "").strip() or "Not serving notice"
         lwd = str(app_facts.get("last_working_day", "")).strip()
         if lwd:
             return lwd

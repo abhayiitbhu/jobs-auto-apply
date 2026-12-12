@@ -19,6 +19,17 @@ from .fields import infer_field_input_type, is_numeric_ctc_question
 from .location import is_location_value_question, is_relocation_yesno_question
 
 
+def recorded_last_working_day(config: AppConfig | None) -> str:
+    """The last working day in application_facts, past or future ("" if unset)."""
+    if config is None:
+        return ""
+    try:
+        facts = load_application_facts(config)
+    except Exception:
+        return ""
+    return str(facts.get("last_working_day") or "").strip()
+
+
 def facts_serving_notice(config: AppConfig | None) -> bool:
     """True only when application_facts explicitly says the user is serving notice.
 
