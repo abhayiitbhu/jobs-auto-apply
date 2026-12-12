@@ -1234,6 +1234,24 @@ def _coerce_hirist_notice_text_answer(label: str, answer: str) -> str:
     return text
 
 
+async def _click_maybe_hidden(loc) -> None:
+    """Click a locator; hidden custom-styled inputs fail fast, then force/JS click."""
+    try:
+        await loc.click(timeout=3000)
+        return
+    except Exception:
+        pass
+    try:
+        await loc.click(force=True, timeout=2000)
+        return
+    except Exception:
+        pass
+    try:
+        await loc.evaluate("el => el.click()")
+    except Exception:
+        pass
+
+
 async def _playwright_fill_one_hirist_box(
     page: Page,
     box,
@@ -1464,7 +1482,7 @@ async def _playwright_fill_one_hirist_box(
                     ),
                 ):
                     if await loc.count() > 0:
-                        await loc.first.click()
+                        await _click_maybe_hidden(loc.first)
                         await page.wait_for_timeout(80)
                         if await _checkbox_checked():
                             return True
@@ -1474,10 +1492,16 @@ async def _playwright_fill_one_hirist_box(
                 box.locator("input[type=checkbox]"),
             ):
                 if await loc.count() > 0:
-                    await loc.first.click()
+                    await _click_maybe_hidden(loc.first)
                     await page.wait_for_timeout(80)
                     if await _checkbox_checked():
                         return True
+            # Last resort: hidden native input, tick via JS.
+            try:
+                await box.locator("input[type=checkbox]").first.evaluate("el => { if (!el.checked) el.click(); }")
+                await page.wait_for_timeout(80)
+            except Exception:
+                pass
         return await _checkbox_checked()
 
     inp = box.locator("textarea, input[type=text], input[type=number], input:not([type])").first

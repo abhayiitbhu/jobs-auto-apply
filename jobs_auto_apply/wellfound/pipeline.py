@@ -8,6 +8,7 @@ from playwright.async_api import BrowserContext, Page
 from ..config import AppConfig
 from ..job_selection import load_applied_companies
 from ..limits import apply_cap, scrape_limit
+from ..pacing import DailyCapReached, pace_before_apply, record_applied
 from ..role_filter import filter_skipped_roles, role_filter_kwargs
 from ..salary import is_job_salary_eligible, parse_salary_ranges
 from ..utils import JobListing, company_key, filter_skipped_companies, job_key
@@ -130,11 +131,12 @@ async def run_wellfound_pipeline(
     stats = {"queued": 0, "skipped_quick": 0, "applied": 0, "failed": 0, "skipped": 0}
     stats_lock = asyncio.Lock()
     blocked = asyncio.Event()
+    capped = asyncio.Event()
 
     async def producer() -> None:
         try:
             async for job in iter_job_listings(page, limit):
-                if blocked.is_set():
+                if blocked.is_set() or capped.is_set():
                     break
                 if await is_access_restricted(page):
                     blocked.set()
@@ -166,13 +168,22 @@ async def run_wellfound_pipeline(
                 job = await queue.get()
                 if job is None:
                     break
-                if not await budget.can_apply():
+                # Keep draining when capped so the producer never blocks on a full queue.
+                if capped.is_set() or not await budget.can_apply():
                     continue
 
                 label = f"[w{worker_id}]"
                 result: bool | None = False
                 success = False
                 for attempt in range(1, max_attempts + 1):
+                    try:
+                        await pace_before_apply(config, "wellfound")
+                    except DailyCapReached as exc:
+                        capped.set()
+                        company_gate.release(job.company)
+                        logger.warning("%s %s — stopping applies.", label, exc)
+                        result = None
+                        break
                     try:
                         if await is_access_restricted(tab):
                             blocked.set()
@@ -212,6 +223,7 @@ async def run_wellfound_pipeline(
 
                     if result is True:
                         success = True
+                        record_applied(config, "wellfound")
                         await budget.record_success()
                         async with stats_lock:
                             stats["applied"] += 1

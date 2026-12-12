@@ -1225,6 +1225,12 @@ def _pick_immediate_notice_chip(chips: list[str]) -> str | None:
 def _pick_notice_period_chip(answer: str, chips: list[str]) -> str | None:
     a = answer.lower().strip()
 
+    # Already a literal chip: keep it. Re-bucketing "15 Days or less" would
+    # round it up to "1 Month".
+    for chip in chips:
+        if chip.strip().lower() == a:
+            return chip
+
     if _answer_implies_immediate(answer):
         immediate = _pick_immediate_notice_chip(chips)
         if immediate:
@@ -1256,7 +1262,7 @@ def _pick_notice_period_chip(answer: str, chips: list[str]) -> str | None:
                 return immediate
         # A 0-day (immediately available) notice must never map to a month chip —
         # that overstates the notice period. Only days >= 1 may round up to months.
-        if days >= 1:
+        if days > 15:
             approx_months = max(1, round(days / 30))
             for chip in chips:
                 chip_month_m = re.search(r"(\d+)\s*month", chip, re.I)
