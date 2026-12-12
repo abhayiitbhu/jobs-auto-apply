@@ -265,6 +265,42 @@ async def goto_hirist_job_detail(page: Page, url: str) -> None:
     await page.wait_for_timeout(300)
 
 
+_PAGE_COMPANY_JS = """
+() => {
+  const clean = (v) => (typeof v === 'string' ? v.replace(/\\s+/g, ' ').trim() : '');
+  for (const el of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const data = JSON.parse(el.textContent || 'null');
+      const stack = Array.isArray(data) ? [...data] : [data];
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || typeof node !== 'object') continue;
+        const org = node.hiringOrganization;
+        const name = clean(typeof org === 'string' ? org : org && org.name);
+        if (name) return name;
+        for (const v of Object.values(node)) if (v && typeof v === 'object') stack.push(v);
+      }
+    } catch (e) { /* ignore malformed JSON-LD */ }
+  }
+  const link = document.querySelector('a[href*="/c/"][href*="jobs"], a[href*="/company/"]');
+  const text = clean(link && link.innerText);
+  return text && text.length < 80 ? text : '';
+}
+"""
+
+
+async def _fill_company_from_page(page: Page, job: JobListing) -> None:
+    """Hirist search cards don't expose the employer; read it from the job page when missing."""
+    if job.company:
+        return
+    try:
+        name = await page.evaluate(_PAGE_COMPANY_JS)
+    except Exception:
+        return
+    if isinstance(name, str) and name.strip():
+        job.company = name.strip()
+
+
 async def apply_to_job(
     page: Page,
     _context: BrowserContext | None,
@@ -272,6 +308,7 @@ async def apply_to_job(
     config: AppConfig,
 ) -> bool | None:
     await goto_hirist_job_detail(page, job.url)
+    await _fill_company_from_page(page, job)
 
     if await _already_applied(page):
         logger.info("Already applied on Hirist: %s", job.title)

@@ -445,18 +445,30 @@ def _is_node_skill(data_value: str) -> bool:
     return data_value in _NODE_CHIP_DATA_VALUES or data_value.lower() in ("node", "node.js", "nodejs")
 
 
-async def _ui_ensure_search_panel(page: Page) -> None:
+async def _ui_ensure_search_panel(page: Page, *, timeout_ms: int = 20000) -> bool:
+    """Open the search filters panel; wait for the Angular-rendered section first.
+
+    Returns True when the filters panel is visible. The section renders
+    asynchronously after navigation, so an immediate count()==0 is not a failure.
+    """
     filters = page.locator("#job-search-section .job-search-filters")
-    if await filters.count() > 0 and await filters.first.is_visible():
-        return
     heading = page.locator("#job-search-section .job-search-heading")
-    if await heading.count() > 0:
-        # Search section renders asynchronously (Angular) after navigation; wait for the
-        # heading to actually become visible instead of racing the 3s click timeout.
-        with contextlib.suppress(PlaywrightTimeout):
-            await heading.first.wait_for(state="visible", timeout=15000)
-        await heading.first.click(timeout=5000)
-        await page.wait_for_timeout(500)
+    elapsed = 0
+    while elapsed < timeout_ms:
+        if await filters.count() > 0 and await filters.first.is_visible():
+            return True
+        if await heading.count() > 0 and await heading.first.is_visible():
+            try:
+                await heading.first.click(timeout=5000)
+                await page.wait_for_timeout(500)
+            except PlaywrightTimeout:
+                pass
+            if await filters.count() > 0 and await filters.first.is_visible():
+                return True
+        await page.wait_for_timeout(300)
+        elapsed += 300
+    logger.warning("Instahyre search filters panel not available on %s", page.url)
+    return False
 
 
 async def _ui_clear_skill_chips(page: Page) -> None:
@@ -1322,7 +1334,8 @@ async def _ui_click_show_results(page: Page) -> bool:
 
 async def _ui_apply_search_filters(page: Page, spec: InstahyreFeedSpec) -> bool:
     """Apply skills/years first, job functions last; never push joined API paths into searchObj."""
-    await _ui_ensure_search_panel(page)
+    if not await _ui_ensure_search_panel(page):
+        return False
     await _ui_clear_skill_chips(page)
     await _ui_add_skills(page, spec)
     if spec.years is not None:
@@ -1391,7 +1404,13 @@ async def activate_feed(page: Page, spec: InstahyreFeedSpec) -> str:
     else:
         await page.goto(f"{INSTAHYRE_OPPORTUNITIES}?matching=true", wait_until="domcontentloaded", timeout=90000)
         await page.wait_for_timeout(PAGE_SETTLE_MS)
-        if not await _ui_apply_search_filters(page, spec):
+        applied = await _ui_apply_search_filters(page, spec)
+        if not applied:
+            logger.info("Instahyre filters not applied for %s — reloading page and retrying once", spec.name)
+            await page.goto(f"{INSTAHYRE_OPPORTUNITIES}?matching=true", wait_until="domcontentloaded", timeout=90000)
+            await page.wait_for_timeout(PAGE_SETTLE_MS * 2)
+            applied = await _ui_apply_search_filters(page, spec)
+        if not applied:
             logger.warning("Instahyre search UI filters may not have applied for %s", spec.name)
 
     await _wait_for_opportunities(page)

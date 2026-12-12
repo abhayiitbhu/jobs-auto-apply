@@ -9,7 +9,12 @@ from urllib.parse import urlparse
 
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 
-from .chrome_profile import assert_chrome_profile_available, resolve_chrome_profile_dir
+from .chrome_profile import (
+    assert_chrome_profile_available,
+    is_chrome_process_running,
+    is_chrome_profile_locked,
+    resolve_chrome_profile_dir,
+)
 from .config import AppConfig
 from .login import wait_for_manual_login
 from .page_load import ensure_page_ready
@@ -221,6 +226,23 @@ async def browser_session(
     storage_path = _session_path(config, platform)
     use_browser_auth = config.auth.method == "browser"
     use_chrome_profile = _use_chrome_profile(config, platform)
+    use_saved_session_fallback = False
+    if use_chrome_profile and storage_path.exists():
+        # Chrome is open and holds the profile lock: rather than failing the whole
+        # cycle (and idling until Chrome closes), reuse the saved session cookies in
+        # a separate Chromium instance.
+        try:
+            locked = is_chrome_process_running() or is_chrome_profile_locked(resolve_chrome_profile_dir(config))
+        except FileNotFoundError:
+            locked = False
+        if locked:
+            logger.warning(
+                "Chrome is open — using saved %s session (%s) in a separate browser instead of the Chrome profile.",
+                platform_label,
+                storage_path,
+            )
+            use_chrome_profile = False
+            use_saved_session_fallback = True
 
     # Start the driver under a shield and capture the Playwright object even if a
     # shutdown cancellation arrives mid-handshake, so the outer ``finally`` can
@@ -247,7 +269,7 @@ async def browser_session(
                 _create_ephemeral_context(
                     playwright,
                     config,
-                    storage_path if use_browser_auth else None,
+                    storage_path if (use_browser_auth or use_saved_session_fallback) else None,
                 )
             )
 

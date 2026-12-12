@@ -510,6 +510,19 @@ def _disambiguate_by_location(candidates: list[str], location: str) -> list[str]
     return matched or candidates
 
 
+_EXP_RANGE = re.compile(r"(\d+)\s*(?:-|to)\s*(\d+)\s*yrs?", re.I)
+
+
+def _disambiguate_by_experience(candidates: list[str], experience: str) -> list[str]:
+    """Narrow candidate URLs using the '5-10 yrs' card range vs '-5-to-10-years-' URL slug."""
+    m = _EXP_RANGE.search(experience or "")
+    if not m:
+        return candidates
+    slug = f"-{int(m.group(1))}-to-{int(m.group(2))}-years-"
+    matched = [url for url in candidates if slug in url.lower()]
+    return matched or candidates
+
+
 class _JobUrlIndex:
     """Maps Aurus SRP cards to /job-listings-... detail URLs."""
 
@@ -604,20 +617,32 @@ class _JobUrlIndex:
                 out.append(url)
         return out
 
-    def match_by_title_location(self, title: str, location: str) -> str:
-        """Resolve masked-company cards: title slug + city, only if unambiguous.
+    def match_by_title_location(
+        self,
+        title: str,
+        location: str,
+        experience: str = "",
+        exclude: set[str] | None = None,
+    ) -> str:
+        """Resolve masked-company cards: title slug + city + experience, only if unambiguous.
 
         Naukri hides the employer on many branded cards ("Hiring for an IT
         Services & Consulting company"), defeating the company-aware match. The
-        title slug is highly specific; when it maps to several cities, the card's
-        rendered location picks the right one. Returns "" when still ambiguous so
-        we never guess a wrong employer's URL.
+        title slug is highly specific; when it maps to several postings, the card's
+        rendered location and experience range pick the right one, and URLs already
+        claimed by other cards on the page are excluded. Returns "" when still
+        ambiguous so we never guess a wrong employer's URL.
         """
         candidates = self.candidates_by_title(title)
+        if exclude:
+            unclaimed = [c for c in candidates if c not in exclude]
+            candidates = unclaimed or candidates
         if len(candidates) == 1:
             return candidates[0]
         if len(candidates) > 1:
             narrowed = _disambiguate_by_location(candidates, location)
+            if len(narrowed) > 1:
+                narrowed = _disambiguate_by_experience(narrowed, experience)
             if len(narrowed) == 1:
                 return narrowed[0]
         return ""
@@ -806,6 +831,19 @@ async def _collect_aurus_listings(
     kept_unknown = 0
     skipped_api_reject = 0
     missing: list[str] = []
+    mismatched: list[str] = []
+
+    # URLs that cards identify unambiguously (own href / cardUrl / jobId). Masked
+    # cards sharing a title must not be assigned one of these.
+    claimed: set[str] = set()
+    for pre in raw:
+        pre_url = (
+            _normalize_job_listing_url((pre.get("href") or "").strip())
+            or _normalize_job_listing_url((pre.get("cardUrl") or "").strip())
+            or url_index.url_for_job_id(str(pre.get("jobId") or "").strip())
+        )
+        if pre_url:
+            claimed.add(pre_url)
 
     for item in raw:
         if len(listings) >= limit:
@@ -839,8 +877,10 @@ async def _collect_aurus_listings(
         # hidden, so the fuzzy match above fails. Fall back to the title slug
         # disambiguated by the card's city (skips genuinely ambiguous collisions).
         if not url:
-            url = url_index.match_by_title_location(title, location)
+            url = url_index.match_by_title_location(title, location, experience, claimed)
             url_trusted = bool(url)
+            if url:
+                claimed.add(url)
 
         if not url:
             missing.append(title)
@@ -857,6 +897,7 @@ async def _collect_aurus_listings(
                 title,
                 company,
             )
+            mismatched.append(f"{title} @ {company}")
             continue
         if job_id in seen:
             continue
@@ -902,6 +943,12 @@ async def _collect_aurus_listings(
             "Aurus SRP: could not resolve job-listings URL for %d cards (e.g. %s)",
             len(missing),
             ", ".join(missing[:3]),
+        )
+    if mismatched:
+        logger.info(
+            "Aurus SRP: dropped %d cards whose matched URL did not fit the company (e.g. %s)",
+            len(mismatched),
+            "; ".join(mismatched[:3]),
         )
     if quick_apply_only and skipped_non_quick:
         logger.info(

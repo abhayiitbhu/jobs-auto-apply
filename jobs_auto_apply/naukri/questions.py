@@ -10,6 +10,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ..answers.chip_options import is_notice_chip_option, value_in_chip_range
 from ..answers.fields import is_numeric_ctc_question
+from ..answers.location import city_name_matches, is_which_location_choice_question
 from ..application_questions import (
     enrich_field_for_llm,
     infer_field_input_type,
@@ -1909,6 +1910,12 @@ def _coerce_date_answer(label: str, answer: str, config: AppConfig | None) -> st
     days_m = re.search(r"\b(\d+)\s*days?\b", text, re.I)
     if days_m:
         return (datetime.today() + timedelta(days=int(days_m.group(1)))).strftime("%d/%m/%Y")
+    if _is_last_working_day_field(label):
+        # Prose / unparsable stored answer for a date picker: derive the date from the
+        # configured notice period (0 days -> today) rather than typing text that the
+        # picker rejects.
+        days = int(app_facts.get("notice_period_days") or 0)
+        return (datetime.today() + timedelta(days=days)).strftime("%d/%m/%Y")
     return text
 
 
@@ -3878,6 +3885,23 @@ async def fill_naukri_chatbot_question(
                 label[:50],
             )
             return await _advanced()
+        if is_which_location_choice_question(label):
+            # "Which of these locations are you willing to relocate to?" — the stored
+            # answer is Yes/No, but the panel lists cities. Pick a listed city when the
+            # candidate is willing to relocate; never click an arbitrary city otherwise.
+            from ..profile.application_facts import load_application_facts
+
+            facts = load_application_facts(config)
+            willing = str(facts.get("willing_to_relocate", "Yes")).strip().lower().startswith("y")
+            if not willing:
+                raise CannotAnswerTruthfully(label, reason="not willing to relocate to any listed location")
+            prefs = [str(x) for x in (facts.get("preferred_locations") or [])]
+            ordered = [o for o in answer_options if any(city_name_matches(o, pref) for pref in prefs)]
+            ordered += [o for o in answer_options if o not in ordered]
+            for opt in ordered:
+                if await _click_chip(page, opt) or await _click_option_playwright(page, opt):
+                    logger.info("Naukri chatbot: relocation location choice %r for %s", opt[:40], label[:50])
+                    return await _advanced()
         logger.warning(
             "Naukri chatbot: no matching option for %r (options: %s)",
             answer[:40],

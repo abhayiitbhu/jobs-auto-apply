@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from datetime import datetime
@@ -83,12 +84,21 @@ async def ensure_resume_on_profile(page: Page, resume_path: Path) -> bool:
     attached = False
     for url in _PROFILE_URLS:
         await page.goto(url, wait_until="domcontentloaded")
+        # The upload widget renders client-side; let the SPA settle, then poll
+        # (a single early check races the render and reports "no upload field").
+        with contextlib.suppress(PlaywrightTimeout):
+            await page.wait_for_load_state("networkidle", timeout=10000)
         await page.wait_for_timeout(2500)
         if "/login" in page.url.lower():
             logger.warning("Hirist page %s redirected to login — resume upload skipped", url)
             return False
-        if await _attach_on_current_page(page, resume_path):
-            attached = True
+        for attempt in range(4):
+            if await _attach_on_current_page(page, resume_path):
+                attached = True
+                break
+            if attempt < 3:
+                await page.wait_for_timeout(3000)
+        if attached:
             break
 
     if not attached:

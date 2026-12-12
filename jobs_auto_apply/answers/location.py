@@ -45,7 +45,20 @@ _cities_from_question_label = cities_from_question_label
 _city_name_matches = city_name_matches
 
 
+_WHICH_LOCATION_CHOICE = re.compile(
+    r"\bwhich\b.{0,40}\b(locations?|cit(?:y|ies)|offices?)\b",
+    re.I,
+)
+
+
+def is_which_location_choice_question(label: str) -> bool:
+    """'Which of these locations are you willing to relocate to?' — pick-a-city, not Yes/No."""
+    return bool(_WHICH_LOCATION_CHOICE.search(label))
+
+
 def _is_relocation_yesno_question(label: str) -> bool:
+    if is_which_location_choice_question(label):
+        return False
     return bool(
         re.search(
             r"\b(willing to relocate|currently living|currently residing|"

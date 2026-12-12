@@ -80,6 +80,26 @@ async def apply_filters(page: Page, filters: HiristFiltersConfig) -> None:
     logger.info("Hirist filters applied: %s", page.url)
 
 
+_ROLE_WORDS = re.compile(
+    r"\b(engineer|developer|architect|lead|manager|analyst|consultant|scientist|specialist|"
+    r"programmer|administrator|designer|tester|sde|sdet|devops|intern|head|director|officer|"
+    r"executive|associate|senior|junior|principal|staff|full[\s-]?stack|backend|frontend|"
+    r"back[\s-]?end|front[\s-]?end)\b",
+    re.I,
+)
+
+
+def company_from_title(title: str) -> str:
+    """Hirist titles are often 'Company - Role - Detail'; return the company prefix, else ''."""
+    parts = [p.strip() for p in re.split(r"\s[-–—|]\s", title) if p.strip()]
+    if len(parts) < 2:
+        return ""
+    first = parts[0]
+    if len(first) < 2 or len(first) > 40 or _ROLE_WORDS.search(first):
+        return ""
+    return first
+
+
 def _job_id(href: str, title: str) -> str:
     return hashlib.sha1(f"{href}|{title}".encode()).hexdigest()[:16]
 
@@ -108,7 +128,7 @@ async def _merge_jobs_on_page(page: Page, jobs: dict[str, JobListing], limit: in
             JobListing(
                 job_id=job_id,
                 title=title,
-                company="",
+                company=company_from_title(title),
                 url=full_url,
                 source="hirist",
                 easy_apply=True,

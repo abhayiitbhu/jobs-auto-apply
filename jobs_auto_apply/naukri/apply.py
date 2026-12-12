@@ -755,6 +755,16 @@ async def _handle_chatbot_questions(
         return True
 
     if await chatbot_is_open(page):
+        # The chatbot often lingers briefly after the final answer is submitted
+        # (success banner / closing animation). Give it a moment and check for
+        # completion before treating the apply as failed and retrying.
+        for _ in range(4):
+            if await _naukri_apply_completed(page):
+                logger.info("Naukri chatbot: application complete although chatbot panel lingers: %s", job.title)
+                return True
+            await page.wait_for_timeout(1000)
+            if not await chatbot_is_open(page):
+                return True
         logger.warning("Naukri chatbot still open after questions: %s", job.url)
         return False
 

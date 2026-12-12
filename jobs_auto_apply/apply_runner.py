@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import socket
 from collections.abc import Awaitable, Callable
 
 from playwright.async_api import BrowserContext, Page
@@ -42,6 +43,63 @@ def is_target_closed_error(exc: BaseException) -> bool:
     )
 
 
+class NetworkDown(ApplyBatchStopped):
+    """Raised when connectivity does not return within the wait budget."""
+
+
+_NETWORK_ERROR_MARKERS = (
+    "err_internet_disconnected",
+    "err_network_changed",
+    "err_name_not_resolved",
+    "err_connection_reset",
+    "err_connection_closed",
+    "err_connection_refused",
+    "err_connection_timed_out",
+    "err_address_unreachable",
+    "err_network_access_denied",
+    "err_proxy_connection_failed",
+    "err_timed_out",
+)
+NETWORK_WAIT_SECONDS = 300
+NETWORK_POLL_SECONDS = 5
+MAX_NETWORK_RETRIES_PER_JOB = 3
+
+
+def is_network_error(exc: BaseException) -> bool:
+    """True when a Playwright error is a transient connectivity failure (not a page bug)."""
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _NETWORK_ERROR_MARKERS)
+
+
+def _network_reachable(host: str = "www.naukri.com", port: int = 443, timeout: float = 3.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+async def wait_for_network(
+    *,
+    max_wait_s: float = NETWORK_WAIT_SECONDS,
+    poll_s: float = NETWORK_POLL_SECONDS,
+    prefix: str = "",
+) -> bool:
+    """Block (async) until the internet is reachable again; False if the budget runs out."""
+    waited = 0.0
+    while True:
+        if await asyncio.to_thread(_network_reachable):
+            if waited:
+                logger.info("%sNetwork restored after %.0fs", prefix, waited)
+            return True
+        if waited >= max_wait_s:
+            return False
+        if waited == 0:
+            logger.warning("%sNetwork unreachable — waiting up to %.0fs for it to return", prefix, max_wait_s)
+        await asyncio.sleep(poll_s)
+        waited += poll_s
+
+
 async def _apply_job_with_retries(
     job: JobListing,
     config: AppConfig,
@@ -54,7 +112,10 @@ async def _apply_job_with_retries(
     label: str = "",
 ) -> bool:
     prefix = f"{label} " if label else ""
-    for attempt in range(1, max_attempts + 1):
+    network_retries = 0
+    attempt = 0
+    while attempt < max_attempts:
+        attempt += 1
         try:
             result = await apply_one(page, context, job, config)
         except ApplyBatchStopped:
@@ -71,6 +132,23 @@ async def _apply_job_with_retries(
                     job.title,
                 )
                 raise BrowserClosed("browser/page closed during apply") from exc
+            if is_network_error(exc):
+                # Connectivity blip: don't burn an attempt or flag the job as a
+                # technical failure. Wait for the network, then retry the same attempt.
+                if network_retries >= MAX_NETWORK_RETRIES_PER_JOB or not await wait_for_network(prefix=prefix):
+                    logger.error("%sNetwork down while applying to %s — stopping run", prefix, job.title)
+                    raise NetworkDown("network unavailable during apply") from exc
+                network_retries += 1
+                attempt -= 1
+                logger.warning(
+                    "%sNetwork error for %s @ %s — retrying (%d/%d)",
+                    prefix,
+                    job.title,
+                    job.company,
+                    network_retries,
+                    MAX_NETWORK_RETRIES_PER_JOB,
+                )
+                continue
             if attempt < max_attempts:
                 logger.warning(
                     "%sApply error for %s @ %s (attempt %d/%d), retrying...",
@@ -200,7 +278,7 @@ async def run_apply_batch(
     applied = sum(1 for ok in results if ok is True)
     if any(isinstance(r, ApplyBatchStopped) for r in results):
         logger.error(
-            "Parallel apply stopped early — browser/page was closed. Applied %d before the browser closed.",
+            "Parallel apply stopped early (browser closed or network down). Applied %d before stopping.",
             applied,
         )
     else:
