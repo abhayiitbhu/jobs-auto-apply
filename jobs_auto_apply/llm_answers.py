@@ -434,7 +434,7 @@ def _get_faiss_store(config: AppConfig):
                 embeddings,
                 allow_dangerous_deserialization=True,
             )
-            if loaded.index.ntotal == len(texts):
+            if sorted(d.page_content for d in loaded.docstore._dict.values()) == sorted(texts):
                 store = loaded
         except Exception as exc:
             logger.debug("Failed loading FAISS index, rebuilding: %s", exc)

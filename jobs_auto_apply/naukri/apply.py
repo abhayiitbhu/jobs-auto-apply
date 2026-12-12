@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import re
@@ -11,6 +12,7 @@ from ..application_questions import resolve_question_answers
 from ..apply_runner import run_apply_batch
 from ..config import AppConfig
 from ..cover_letter import build_cover_letter, strip_markdown_emphasis
+from ..jd_match import jd_skip_reason
 from ..page_load import prepare_interactive_page
 from ..pending_questions import queue_unanswered
 from ..utils import (
@@ -455,12 +457,14 @@ async def _find_quick_apply_button(page: Page):
     return None
 
 
-async def _page_jd(page: Page) -> str:
+async def _page_jd(page: Page, *, body_fallback: bool = True) -> str:
     loc = page.locator("#jobs-desc")
     if await loc.count() > 0:
         text = (await loc.first.inner_text()).strip()
         if len(text) > 120:
             return text[:12000]
+    if not body_fallback:
+        return ""
     return (await page.locator("body").inner_text())[:12000]
 
 
@@ -901,6 +905,14 @@ async def apply_to_job(
         return None
 
     await _wait_for_naukri_jd(page)
+
+    jd_text = await _page_jd(page, body_fallback=False)
+    reason = await asyncio.to_thread(
+        jd_skip_reason, config, job.title, jd_text, approved=bool(job.meta.get("approved"))
+    )
+    if reason:
+        logger.info("Skipping Naukri job: %s — %s", job.title, reason)
+        return None
 
     # Early bail-out: if the JD copy explicitly names an external / non-quick
     # apply path, there is no Quick Apply button to wait for. Skip the ~15s

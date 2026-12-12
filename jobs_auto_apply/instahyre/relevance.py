@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from ..apply_filters import _known_experience_skills
 from ..config import AppConfig
+from ..jd_match import jd_skip_reason
 from ..role_filter import role_filter_kwargs, should_skip_no_experience_role, should_skip_role
 from ..utils import should_skip_company
 
@@ -32,6 +33,8 @@ class JobPanel:
     title: str
     company: str
     experience: tuple[int, int] | None = None  # required years (min, max)
+    text: str = ""  # whole modal, including the job description
+    jd: str = ""  # description section only; empty when not found
 
 
 def parse_experience(text: str) -> tuple[int, int] | None:
@@ -66,6 +69,7 @@ class RelevanceGate:
     """Decides whether an Instahyre job is worth applying to; built once per feed run."""
 
     def __init__(self, config: AppConfig) -> None:
+        self._config = config
         self._profile = config.profile
         filters = config.instahyre.filters
         self._exp_min: int | None = getattr(filters, "experience_min", None)
@@ -96,4 +100,4 @@ class RelevanceGate:
                 return f"needs {low}+ years (max {self._exp_max})"
             if self._exp_min is not None and high < self._exp_min:
                 return f"asks only up to {high} years (min {self._exp_min})"
-        return None
+        return jd_skip_reason(self._config, panel.title, panel.jd)

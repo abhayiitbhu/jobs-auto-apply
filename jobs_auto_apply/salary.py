@@ -37,7 +37,7 @@ _INR_SINGLE = re.compile(
     rf"(?:₹|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s*{_L_SUFFIX}\b",
     re.I,
 )
-_MONTHLY_HINT = re.compile(r"(?:/month|per\s+month|monthly|p\.?m\.?)", re.I)
+_MONTHLY_HINT = re.compile(r"(?:/\s*month|per\s+month|\bmonthly\b|\bp\.?m\.?(?![a-z]))", re.I)
 _USD = re.compile(r"\$\s*([\d.]+)\s*k(?:\s*[-]\s*\$?\s*([\d.]+)\s*k)?", re.I)
 _GBP = re.compile(r"£\s*([\d.]+)\s*k(?:\s*[-]\s*£?\s*([\d.]+)\s*k)?", re.I)
 _EUR = re.compile(r"€\s*([\d.]+)\s*k(?:\s*[-]\s*€?\s*([\d.]+)\s*k)?", re.I)
@@ -112,8 +112,15 @@ def _inr_range_from_match(m: re.Match[str], text: str) -> SalaryRange | None:
         currency="INR",
         min_value=min(lo_lpa, hi_lpa),
         max_value=max(lo_lpa, hi_lpa),
-        raw=m.group(0),
+        raw=text[m.start() : _end_with_period(m, text)],
     )
+
+
+def _end_with_period(m: re.Match[str], text: str) -> int:
+    """End of the match, including a following "per month" so the stored snippet keeps it."""
+    gap = len(text[m.end() :]) - len(text[m.end() :].lstrip())
+    period = _MONTHLY_HINT.match(text, m.end() + gap)
+    return period.end() if period else m.end()
 
 
 def parse_salary_ranges(text: str) -> list[SalaryRange]:
@@ -175,16 +182,26 @@ def is_location_blocked(text: str) -> bool:
 
 
 def combined_salary_text(*, jd: str = "", meta: dict[str, Any] | None = None, modal: str = "") -> str:
-    """Merge salary-bearing snippets (modal header, JD, stored meta)."""
+    """Merge salary-bearing snippets (modal header, JD, stored meta).
+
+    ``meta["listed_salary"]`` is the job's own pay as scraped, and is used alone: page and JD
+    text also carry other jobs' pay, funding amounts and budgets. ``salary_display`` may have
+    been derived from such text, so it is only a fallback.
+    """
     meta = meta or {}
-    parts: list[str] = []
-    if meta.get("salary_display"):
-        parts.append(str(meta["salary_display"]))
-    if modal:
-        parts.append(modal)
-    if jd:
-        parts.append(jd)
-    return "\n".join(p for p in parts if p)
+    own = str(meta.get("listed_salary") or "")
+    if parse_salary_ranges(own):
+        return own
+    text = "\n".join(p for p in (modal, jd) if p)
+    stored = str(meta.get("salary_display") or "")
+    if stored and not parse_salary_ranges(text):
+        text = "\n".join(p for p in (stored, text) if p)
+    return text
+
+
+def _looks_like_salary(r: SalaryRange) -> bool:
+    """Tell a rupee pay figure from a stray amount (bonus, stipend) on a foreign-currency job."""
+    return r.max_value >= 1 and (r.min_value != r.max_value or "lpa" in r.raw.lower())
 
 
 def is_salary_eligible(text: str, *, min_inr_lpa: float = 25.0) -> tuple[bool, str]:
@@ -198,11 +215,14 @@ def is_salary_eligible(text: str, *, min_inr_lpa: float = 25.0) -> tuple[bool, s
     if not ranges:
         return True, "no salary listed"
 
-    if any(r.currency != "INR" for r in ranges):
-        non_inr = next(r for r in ranges if r.currency != "INR")
-        return True, f"non-INR salary ({non_inr.raw})"
+    inr = [r for r in ranges if r.currency == "INR"]
+    non_inr = next((r for r in ranges if r.currency != "INR"), None)
+    if non_inr:
+        inr = [r for r in inr if _looks_like_salary(r)]
+        if not inr:
+            return True, f"non-INR salary ({non_inr.raw})"
 
-    max_inr = max(r.max_inr_lpa for r in ranges)
+    max_inr = max(r.max_inr_lpa for r in inr)
     if max_inr >= min_inr_lpa:
         return True, f"INR {max_inr:g}L >= {min_inr_lpa:g}L"
 

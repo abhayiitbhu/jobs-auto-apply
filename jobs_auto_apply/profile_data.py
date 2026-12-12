@@ -20,6 +20,18 @@ class ResumeFacts:
     profile_summary: str
 
 
+_PROFILE_FILES = ("resume_facts.yaml", "application_facts.yaml", "cover_letter_reference.txt")
+
+
+def stale_profile_files(base_dir: Path, resume_path: Path) -> list[str]:
+    """Hand-edited profile files older than the resume PDF, so possibly out of date."""
+    if not resume_path.exists():
+        return []
+    updated = resume_path.stat().st_mtime
+    paths = (base_dir / "profile" / name for name in _PROFILE_FILES)
+    return [f"profile/{p.name}" for p in paths if p.exists() and p.stat().st_mtime < updated]
+
+
 def build_resume_context(facts: ResumeFacts) -> str:
     """Structured resume context from profile/resume_facts.yaml."""
     skill_lines = [f"  {category}: {', '.join(items)}" for category, items in facts.technical_skills.items() if items]

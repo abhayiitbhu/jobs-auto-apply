@@ -22,4 +22,6 @@ def job_listing_from_ref(ref: PendingJobRef) -> JobListing:
         url=ref.url,
         source=ref.source,
         easy_apply=True,
+        # Only retries use this: the job cleared the JD gate (or was approved) before it was deferred.
+        meta={"approved": True},
     )

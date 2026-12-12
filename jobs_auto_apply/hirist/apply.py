@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import re
@@ -10,6 +11,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from ..application_questions import resolve_question_answers
 from ..apply_runner import run_apply_batch
 from ..config import AppConfig
+from ..jd_match import jd_skip_reason
 from ..page_load import prepare_interactive_page, reveal_footer_actions
 from ..pending_questions import queue_unanswered
 from ..utils import JobListing, defer_job_for_run, job_key, save_applied_job
@@ -25,19 +27,21 @@ from .questions import (
 logger = logging.getLogger("job_apply")
 
 
-async def _page_jd(page: Page) -> str:
+async def _page_jd(page: Page, *, body_fallback: bool = True) -> str:
     for sel in (
         '[class*="job-description"]',
         '[class*="JobDescription"]',
         '[class*="description"]',
         "article",
-        "main",
+        *(("main",) if body_fallback else ()),
     ):
         loc = page.locator(sel)
         if await loc.count() > 0:
             text = (await loc.first.inner_text()).strip()
             if len(text) > 120:
                 return text[:12000]
+    if not body_fallback:
+        return ""
     return (await page.locator("body").inner_text())[:12000]
 
 
@@ -315,6 +319,14 @@ async def apply_to_job(
         return None
 
     jd = await _page_jd(page)
+
+    jd_text = await _page_jd(page, body_fallback=False)
+    reason = await asyncio.to_thread(
+        jd_skip_reason, config, job.title, jd_text, approved=bool(job.meta.get("approved"))
+    )
+    if reason:
+        logger.info("Skipping Hirist job: %s — %s", job.title, reason)
+        return None
 
     if config.application.dry_run:
         logger.info("[DRY RUN] Would apply on Hirist: %s", job.title)

@@ -5,8 +5,7 @@ import re
 from ..salary import extract_salary_from_text
 
 _ROLE_LINE = re.compile(
-    r"\b(engineer|developer|architect|lead|manager|analyst|intern|sde|devops|"
-    r"programmer|consultant|designer)\b",
+    r"\b(engineer|developer|architect|lead|manager|analyst|intern|sde|devops|" r"programmer|consultant|designer)\b",
     re.I,
 )
 
@@ -24,4 +23,4 @@ def meta_from_card_text(text: str) -> dict:
     salary = extract_salary_from_text(text)
     if not salary:
         return {}
-    return {"salary_display": salary, "card_text": text[:800]}
+    return {"salary_display": salary, "listed_salary": salary, "card_text": text[:800]}

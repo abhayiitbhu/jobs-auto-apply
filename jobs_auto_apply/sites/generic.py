@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -14,6 +15,8 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from ..apply_runner import run_apply_batch
 from ..config import AppConfig, SiteFiltersConfig
 from ..cookies import inject_cookies as _inject
+from ..jd import extract_job_description
+from ..jd_match import jd_skip_reason
 from ..page_load import goto_settled
 from ..site_form import apply_on_site_form
 from ..utils import JobListing, job_key, save_applied_job
@@ -172,9 +175,10 @@ def _is_offsite(href: str, origin: str) -> bool:
 
 
 async def resolve_apply_target(page: Page, context: BrowserContext, spec: SiteSpec, job: JobListing) -> str:
-    """Return the job page, or the off-site URL if the Apply control links out (caller skips those)."""
-    await goto_settled(page, job.url)
+    """Return the job page, or the off-site URL if the Apply control links out (caller skips those).
 
+    Expects ``page`` to already be on ``job.url``.
+    """
     control = page.get_by_role("link", name=_APPLY_RE)
     if await control.count() == 0:
         return job.url
@@ -202,11 +206,22 @@ async def apply_to_site_job(
     page: Page, context: BrowserContext, job: JobListing, config: AppConfig, spec: SiteSpec
 ) -> bool:
     if spec.kind == "talent":
+        # A general talent-network form: there is no job description to score.
         target = job.url
     else:
-        target = job.external_url or await resolve_apply_target(page, context, spec, job)
+        target = job.external_url
+        jd = ""
+        if not (target and _is_offsite(target, spec.origin)):
+            await goto_settled(page, job.url)
+            # Read now: the Apply control may navigate this tab to the form.
+            jd = await extract_job_description(page)
+            target = target or await resolve_apply_target(page, context, spec, job)
         if _is_offsite(target, spec.origin):
             logger.info("Skip external apply link (%s): %s @ %s", urlparse(target).netloc, job.title, job.company)
+            return None
+        reason = await asyncio.to_thread(jd_skip_reason, config, job.title, jd, approved=bool(job.meta.get("approved")))
+        if reason:
+            logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
             return None
 
     if config.application.dry_run:

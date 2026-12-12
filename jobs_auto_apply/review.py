@@ -114,6 +114,8 @@ async def enrich_job_for_review(page: Page, config, job: JobListing, *, with_cov
         info = await extract_wellfound_job_page(page, min_inr_lpa=min_lpa)
         jd = info.jd
         modal_text = info.modal_text
+        if info.salary_display:
+            job.meta["listed_salary"] = info.salary_display
         company = await extract_wellfound_company(page, job.title, modal_text or jd)
         if company:
             job.company = company

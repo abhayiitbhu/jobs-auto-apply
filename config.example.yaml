@@ -259,6 +259,7 @@ application:
   one_job_per_company: true
   enrich_workers: 1
   dry_run: true
+  min_jd_score: 0.45   # skip when JD-vs-resume fit is below this; 0 = off
 
 # Ollama local models — run: ./scripts/setup_ollama_models.sh
 llm:

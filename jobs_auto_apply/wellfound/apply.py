@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import TYPE_CHECKING
@@ -11,6 +12,7 @@ from ..application_questions import discover_questions, fill_questions, resolve_
 from ..apply_runner import run_apply_batch
 from ..config import AppConfig
 from ..cover_letter import build_cover_letter, strip_markdown_emphasis
+from ..jd_match import jd_skip_reason
 from ..page_load import goto_settled, prepare_interactive_page
 from ..pending_questions import queue_unanswered
 from ..resume_upload import upload_resume
@@ -164,6 +166,8 @@ async def _enrich_wellfound_job_on_page(page: Page, job: JobListing, config: App
         about = info.company_about or await extract_wellfound_company_about(page, jd=jd)
         if about:
             job.meta["company_about"] = about
+    if info.salary_display:
+        job.meta["listed_salary"] = info.salary_display
     if not job.meta.get("salary_display"):
         from ..salary import extract_salary_from_text
 
@@ -238,6 +242,11 @@ async def process_wellfound_job(
             job.company,
             job.meta.get("salary_reason", "INR ≤ threshold"),
         )
+        return None
+
+    reason = await asyncio.to_thread(jd_skip_reason, config, job.title, job.description)
+    if reason:
+        logger.info("%sSkipping: %s — %s", prefix, job.title, reason)
         return None
 
     if company_gate is not None and not await company_gate.try_claim(job.company):
@@ -447,7 +456,8 @@ async def apply_to_job(
         logger.warning("Could not open apply modal for %s", job.url)
         return False
 
-    elig = info.eligibility
+    if info.salary_display:
+        job.meta["listed_salary"] = info.salary_display
     job.meta.update(
         job_eligibility(
             jd=job.description or info.jd,
@@ -464,6 +474,14 @@ async def apply_to_job(
         return None
     if config.application.skip_ineligible_salary and not elig.get("salary_eligible"):
         logger.info("Skipping salary-ineligible: %s — %s", job.title, elig.get("salary_reason"))
+        await close_apply_modal(page)
+        return None
+
+    reason = await asyncio.to_thread(
+        jd_skip_reason, config, job.title, job.description or info.jd, approved=bool(job.meta.get("approved"))
+    )
+    if reason:
+        logger.info("Skipping: %s — %s", job.title, reason)
         await close_apply_modal(page)
         return None
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -60,7 +61,12 @@ _PANEL_JS = """
   if (!root) return null;
   const title = root.querySelector('.profile-info h1');
   const company = root.querySelector('.profile-info h2.company-name') || root.querySelector('.profile-info h2');
+  // Company blurbs also use "description" classes: skip those and take the longest of the rest.
+  const jd = [...root.querySelectorAll('[class*="description" i], [id*="description" i]')]
+    .filter((e) => !/company|employer|about/i.test(`${e.className} ${e.id}`))
+    .sort((a, b) => (b.innerText || '').length - (a.innerText || '').length)[0];
   return {
+    jd: (jd?.innerText || '').trim(),
     title: (title?.innerText || '').trim(),
     company: (company?.innerText || '').trim(),
     text: root.innerText || '',
@@ -83,7 +89,8 @@ async def _read_panel(page: Page) -> JobPanel:
         data = None
     if isinstance(data, dict) and data.get("title"):
         title, company = str(data["title"]), str(data.get("company", ""))
-        return JobPanel(title, company, experience_from_modal_text(str(data.get("text", "")), title))
+        text = str(data.get("text", ""))
+        return JobPanel(title, company, experience_from_modal_text(text, title), text, str(data.get("jd", "")))
     title, company = await _read_job_panel_legacy(page)
     return JobPanel(title, company)
 
@@ -279,7 +286,7 @@ async def _apply_chain_from_view(
             stuck += 1
         else:
             panel = await _read_panel(page)
-            reason = gate.skip_reason(panel)
+            reason = await asyncio.to_thread(gate.skip_reason, panel)
             if reason:
                 skipped.add(_job_name_key(panel.company, panel.title))
                 logger.info("Skipping Instahyre job: %s @ %s — %s", panel.title, panel.company or "?", reason)
@@ -469,6 +476,13 @@ async def apply_to_job(
         logger.warning("Could not click View for: %s", job.title)
         return False
     await _delay(page, config)
+
+    reason = None
+    if not job.meta.get("approved"):
+        reason = await asyncio.to_thread(RelevanceGate(config).skip_reason, await _read_panel(page))
+    if reason:
+        logger.info("Skipping Instahyre job: %s — %s", job.title, reason)
+        return None
 
     if config.application.dry_run:
         logger.info("[DRY RUN] Would apply on Instahyre: %s", job.title)

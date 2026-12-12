@@ -229,6 +229,13 @@
           },
           "default": []
         },
+        "block_role_keywords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
         "skip_no_experience_skills": {
           "type": "array",
           "items": {
@@ -883,6 +890,10 @@
         "daily_cap_per_platform": {
           "type": "integer",
           "default": 300
+        },
+        "min_jd_score": {
+          "type": "number",
+          "default": 0.0
         },
         "daily_caps": {
           "type": "object",

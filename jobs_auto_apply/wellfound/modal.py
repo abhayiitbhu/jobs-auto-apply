@@ -11,7 +11,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ..jd import clean_jd_text, is_noisy_jd
 from ..page_load import prepare_interactive_page
-from ..salary import combined_salary_text, eligibility_summary
+from ..salary import LOCATION_BLOCKED, combined_salary_text, eligibility_summary, parse_salary_ranges
 from .job_data import WellfoundJobData, parse_job_detail
 
 logger = logging.getLogger("job_apply")
@@ -88,6 +88,9 @@ class WellfoundApplyModal:
     company_about: str = ""
     salary_display: str = ""
     skills: list = field(default_factory=list)
+
+
+_OTHER_JOBS_RE = re.compile(r"(?:More jobs at|View all jobs at|Similar Jobs)", re.I)
 
 
 async def click_apply(page: Page) -> bool:
@@ -266,12 +269,37 @@ async def _extract_page_listing_meta(page: Page) -> str:
                     const t = head.innerText.trim();
                     if (t && t.length < 3500) parts.push(t);
                 }
-                return [...new Set(parts)].join('\\n');
+                return [...new Set(parts)];
             }"""
         )
     except PlaywrightError:
         return ""
-    return clean_jd_text(str(raw)) if raw else ""
+    return _trim_other_jobs([clean_jd_text(str(part)) for part in raw or []])
+
+
+def _trim_other_jobs(parts: list[str]) -> str:
+    """Drop other jobs' listings (and their pay) from each page section.
+
+    A location block is only ever said about this job, so it survives the trim.
+    """
+    text = "\n".join(t for t in (_OTHER_JOBS_RE.split(p)[0].strip() for p in parts) if t)
+    blocked = LOCATION_BLOCKED.search("\n".join(parts))
+    if blocked and not LOCATION_BLOCKED.search(text):
+        text = f"{text}\n{blocked.group(0)}".strip()
+    return text
+
+
+async def _extract_header_salary(page: Page) -> str:
+    """This job's own pay line, the first item under the title."""
+    item = page.locator("h1 + ul > li").first
+    try:
+        if await item.count() == 0:
+            return ""
+        text = (await item.inner_text()).strip()
+    except PlaywrightError:
+        return ""
+    # The first item can also be a location or job type.
+    return text if parse_salary_ranges(text) else ""
 
 
 async def _wait_for_app_ready(page: Page) -> None:
@@ -335,9 +363,9 @@ async def extract_wellfound_job_page(page: Page, *, min_inr_lpa: float = 25.0) -
         source = "job page DOM"
 
     meta_text = await _extract_page_listing_meta(page)
-    salary_meta = "\n".join(s for s in ((nd.compensation if nd else ""), meta_text) if s)
+    compensation = await _extract_header_salary(page) or (nd.compensation if nd else "")
     elig = eligibility_summary(
-        combined_salary_text(jd=jd, modal=salary_meta),
+        combined_salary_text(jd=jd, meta={"salary_display": compensation}, modal=meta_text),
         min_inr_lpa=min_inr_lpa,
     )
     if jd and not is_apply_metadata_only(jd):
@@ -353,7 +381,7 @@ async def extract_wellfound_job_page(page: Page, *, min_inr_lpa: float = 25.0) -
         opened=False,
         company=nd.company if nd else "",
         company_about=nd.company_about if nd else "",
-        salary_display=nd.compensation if nd else "",
+        salary_display=compensation,
         skills=nd.skills if nd else [],
     )
 
@@ -605,4 +633,5 @@ async def open_and_inspect_apply_modal(page: Page, *, min_inr_lpa: float = 25.0)
         return page_info
     info = await inspect_apply_modal(page, min_inr_lpa=min_inr_lpa)
     info.jd = page_info.jd or info.jd
+    info.salary_display = page_info.salary_display
     return info

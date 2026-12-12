@@ -60,6 +60,8 @@ class ProfileConfig(JsonSchemaMixin):
     # about one of these AND does not also name a skill you do have (core_skills /
     # skill_years > 0). Empty by default; populate it for your own field.
     skip_no_experience_skills: list[str] = field(default_factory=list)
+    # Titles naming one of these are skipped even when a keep_role_keywords anchor matches.
+    block_role_keywords: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -261,6 +263,7 @@ class ApplicationConfig(JsonSchemaMixin):
     instahyre_apply_workers: int = 5  # parallel Instahyre tabs (collect+apply path)
     parallel_platforms: bool = False  # run naukri + hirist + instahyre concurrently (separate browsers)
     dry_run: bool = False
+    min_jd_score: float = 0.0  # skip jobs whose JD-vs-resume similarity is below this; 0 = off
     skip_location_blocked: bool = True
     skip_ineligible_salary: bool = True
     min_inr_salary_lpa: float = 25.0
@@ -682,6 +685,7 @@ def _profile_config(data: dict[str, Any]) -> ProfileConfig:
         skip_role_patterns=list(data.get("skip_role_patterns", [])),
         require_role_keywords=list(data.get("require_role_keywords", [])),
         skip_no_experience_skills=list(data.get("skip_no_experience_skills", [])),
+        block_role_keywords=list(data.get("block_role_keywords", [])),
     )
 
 
@@ -887,6 +891,7 @@ def load_config(path: Path) -> AppConfig:
             jobs_per_platform=int(application.get("jobs_per_platform", 0)),
             max_jobs_per_run=int(application.get("max_jobs_per_run", application.get("jobs_per_platform", 0))),
             require_review=bool(application.get("require_review", False)),
+            min_jd_score=float(application.get("min_jd_score", 0.0)),
             review_dir=str(application.get("review_dir", "data/review")),
             delay_seconds_min=int(application.get("delay_seconds_min", 2)),
             delay_seconds_max=int(application.get("delay_seconds_max", 6)),

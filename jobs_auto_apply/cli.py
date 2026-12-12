@@ -64,6 +64,7 @@ from .pending_questions import (
     summary_for_run,
 )
 from .pending_retry import retry_pending_jobs
+from .profile_data import stale_profile_files
 from .review import (
     ReviewItem,
     approved_items,
@@ -760,6 +761,8 @@ async def _apply_reviewed(config: AppConfig, platform: str) -> None:
                         f"[yellow]Skipping salary-ineligible: {job.title} @ {job.company} ({reason})[/yellow]"
                     )
             pending = kept
+        for job in pending:
+            job.meta["approved"] = True
         if not pending:
             console.print(f"[yellow]{name}: no approved jobs left to apply.[/yellow]")
             continue
@@ -1047,6 +1050,12 @@ def _check_prerequisites(config: AppConfig, *, require_resume: bool = True) -> N
     if not facts_path.exists():
         console.print(f"[red]Resume facts not found:[/red] {facts_path}")
         raise SystemExit(1)
+    stale = stale_profile_files(config.base_dir, config.resume_path)
+    if stale:
+        console.print(
+            f"[yellow]Resume PDF is newer than {', '.join(stale)} — "
+            "update them (and core_skills in config.yaml) if the content changed.[/yellow]"
+        )
 
 
 class _platform_session:
