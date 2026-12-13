@@ -283,3 +283,20 @@ def is_job_salary_eligible(
 ) -> bool:
     text = combined_salary_text(jd=jd, meta=meta, modal=modal)
     return is_salary_eligible(text, min_inr_lpa=min_inr_lpa)[0]
+
+
+# Naukri cards write pay as "15-25 Lacs PA" or "50,000-2.5 Lacs PA"; only the upper bound matters.
+_NAUKRI_CARD_MAX = re.compile(rf"{_DASH}\s*([\d.]+)\s*Lacs?\b", re.I)
+
+
+def salary_skip_reason(config: Any, *, meta: dict[str, Any] | None = None, jd: str = "") -> str | None:
+    """Why this job pays too little to apply to, or None to go ahead (unknown pay goes ahead)."""
+    app = config.application
+    meta = dict(meta or {})
+    if not app.skip_ineligible_salary or meta.get("approved"):
+        return None
+    card = _NAUKRI_CARD_MAX.search(str(meta.get("salary") or ""))
+    if card:
+        meta["listed_salary"] = f"₹{card.group(1)}L"
+    ok, reason = is_salary_eligible(combined_salary_text(jd=jd, meta=meta), min_inr_lpa=app.min_inr_salary_lpa)
+    return None if ok else reason

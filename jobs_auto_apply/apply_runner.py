@@ -11,7 +11,7 @@ from playwright.async_api import BrowserContext, Page
 from .browser import new_worker_tab
 from .config import AppConfig
 from .run_issues import record_run_attempt
-from .technical_failures import record_technical_failure
+from .technical_failures import clear_technical_failure, record_technical_failure
 from .utils import JobListing, job_key
 
 logger = logging.getLogger("job_apply")
@@ -181,6 +181,7 @@ async def _apply_job_with_retries(
         if result is True:
             record_applied(config, job.source)
             record_run_attempt(job_key(job.source, job.job_id))
+            clear_technical_failure(config.base_dir, job_key(job.source, job.job_id))
             return True
         if result is None:
             record_run_attempt(job_key(job.source, job.job_id))

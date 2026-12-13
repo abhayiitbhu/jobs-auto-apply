@@ -1437,7 +1437,7 @@ async def _playwright_fill_one_hirist_box(
                     box.locator(".checkbox, .checkbox-container-hirist, .checkbox-container"),
                 ):
                     if await loc.count() > 0:
-                        await loc.first.click()
+                        await _click_maybe_hidden(loc.first)
                         await page.wait_for_timeout(80)
                         if await _checkbox_checked():
                             return True

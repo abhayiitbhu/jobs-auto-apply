@@ -18,6 +18,7 @@ from ..cookies import inject_cookies as _inject
 from ..jd import extract_job_description
 from ..jd_match import jd_skip_reason
 from ..page_load import goto_settled
+from ..salary import salary_skip_reason
 from ..site_form import apply_on_site_form
 from ..utils import JobListing, job_key, save_applied_job
 from .registry import SITES, SiteSpec
@@ -220,6 +221,10 @@ async def apply_to_site_job(
             logger.info("Skip external apply link (%s): %s @ %s", urlparse(target).netloc, job.title, job.company)
             return None
         reason = await asyncio.to_thread(jd_skip_reason, config, job.title, jd, approved=bool(job.meta.get("approved")))
+        if reason:
+            logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
+            return None
+        reason = salary_skip_reason(config, meta=job.meta, jd=jd)
         if reason:
             logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
             return None

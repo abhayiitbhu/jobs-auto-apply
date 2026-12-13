@@ -78,7 +78,14 @@ _CANONICAL_SKILL_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\betl\b|data pipeline|data warehouse"), "etl"),
     (re.compile(r"power\s*bi"), "power_bi"),
     (re.compile(r"full\s*stack|fullstack"), "fullstack"),
-    (re.compile(r"architecture"), "architecture"),
+    # Only generic architecture: "Data/Micro-Frontend/Network Architecture" are different skills.
+    (
+        re.compile(
+            r"(?:software|system|solution|application|technical)s?\s+(?:design\s+(?:and\s+)?)?architect"
+            r"|(?:\bin|\bof|\bwith|^)\s+architecture\b"
+        ),
+        "architecture",
+    ),
     (re.compile(r"oops|object oriented"), "oops"),
     (re.compile(r"\bcursor\b"), "cursor"),
     (re.compile(r"rabbit\s*mq|\brabbitmq\b"), "rabbitmq"),

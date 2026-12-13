@@ -83,6 +83,21 @@ async def set_window_state(page: Page, state: str) -> None:
         logger.debug("Could not set window state to %s: %s", state, exc)
 
 
+async def _log_window_restores(page: Page, label: str) -> None:
+    """Diagnostic: log whenever a minimized automation window comes back to the front."""
+    previous = "minimized"
+    while not page.is_closed():
+        try:
+            state = await window_state(page)
+        except Exception as exc:
+            logger.debug("Window watch stopped for %s: %s", label, exc)
+            return
+        if previous == "minimized" and state != "minimized":
+            logger.warning("%s window restored (%s) while on %s", label, state, page.url[:160])
+        previous = state
+        await asyncio.sleep(0.25)
+
+
 _worker_tab_lock = asyncio.Lock()
 
 
@@ -188,6 +203,16 @@ async def _launch_chrome_profile_context(playwright, config: AppConfig) -> Brows
     return context
 
 
+# Instahyre's Apply opens a blank popup for some jobs. Creating it un-minimizes the window
+# (the guard below only closes it afterwards), so hand the page a stand-in instead.
+NO_POPUP_INIT_SCRIPT = """
+window.open = (url) => {
+  console.warn('Suppressed popup: ' + (url || '(blank)'));
+  const location = { href: '', assign() {}, replace() {} };
+  return { closed: false, location, document: { write() {}, close() {} }, focus() {}, close() {} };
+};
+"""
+
 # Hosts that may be navigated to besides the portal itself (Google sign-in for login flows).
 _GUARD_EXTRA_HOSTS = ("google.com", "gstatic.com")
 
@@ -238,6 +263,7 @@ async def _install_external_guard(context: BrowserContext, origin: str, *, minim
         async def _close_if_popup() -> None:
             with suppress(Exception):
                 if await new_page.opener() is not None:
+                    logger.warning("Popup opened, closing: %s", new_page.url[:160])
                     await new_page.close()
                     if minimized and context.pages:
                         await set_window_state(context.pages[0], "minimized")
@@ -391,6 +417,8 @@ async def browser_session(
         if minimized:
             pages = context.pages
             await set_window_state(pages[0] if pages else await context.new_page(), "minimized")
+        if platform == "instahyre":
+            await context.add_init_script(NO_POPUP_INIT_SCRIPT)
         page = await _prepare_page(context, origin)
         logger.info("Opening %s and verifying session...", platform_label)
 
@@ -503,9 +531,12 @@ async def browser_session(
                     logger.warning("Could not save session: %s", exc)
             await _close_browser_context(browser, context)
 
+        watcher = asyncio.ensure_future(_log_window_restores(page, platform_label)) if minimized else None
         try:
             yield browser, context, page
         finally:
+            if watcher:
+                watcher.cancel()
             await _run_to_completion(_teardown())
     finally:
         # Always stop the Playwright driver cleanly, even under cancellation,

@@ -5,6 +5,7 @@ import logging
 import re
 from typing import Any
 
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
@@ -2457,11 +2458,11 @@ async def _click_option_playwright(page: Page, target: str) -> bool:
                 await chip.scroll_into_view_if_needed()
                 await chip.click(timeout=5000)
                 return True
-            except PlaywrightTimeout:
+            except PlaywrightError:
                 try:
                     await chip.click(timeout=5000, force=True)
                     return True
-                except PlaywrightTimeout:
+                except PlaywrightError:
                     pass
 
         patterns = [target]
@@ -2479,12 +2480,12 @@ async def _click_option_playwright(page: Page, target: str) -> bool:
                     await el.click(timeout=5000)
                     await _click_save_if_present(page)
                     return True
-                except PlaywrightTimeout:
+                except PlaywrightError:
                     try:
                         await el.click(timeout=5000, force=True)
                         await _click_save_if_present(page)
                         return True
-                    except PlaywrightTimeout:
+                    except PlaywrightError:
                         pass
                 try:
                     parent = el.locator("xpath=ancestor::label[1]")
@@ -2493,7 +2494,7 @@ async def _click_option_playwright(page: Page, target: str) -> bool:
                         await parent.first.click(timeout=5000)
                         await _click_save_if_present(page)
                         return True
-                except PlaywrightTimeout:
+                except PlaywrightError:
                     pass
             for sel in (
                 ".radio-container",
@@ -2508,12 +2509,12 @@ async def _click_option_playwright(page: Page, target: str) -> bool:
                         await loc.first.click(timeout=5000)
                         await _click_save_if_present(page)
                         return True
-                    except PlaywrightTimeout:
+                    except PlaywrightError:
                         try:
                             await loc.first.click(timeout=5000, force=True)
                             await _click_save_if_present(page)
                             return True
-                        except PlaywrightTimeout:
+                        except PlaywrightError:
                             pass
             label = scope.locator("label.ssrc__label, label").filter(has_text=re.compile(re.escape(pattern), re.I))
             if await label.count() > 0:
@@ -2522,7 +2523,7 @@ async def _click_option_playwright(page: Page, target: str) -> bool:
                     await label.first.click(timeout=5000)
                     await _click_save_if_present(page)
                     return True
-                except PlaywrightTimeout:
+                except PlaywrightError:
                     pass
     except Exception as exc:
         logger.debug("Playwright option click failed for %r: %s", target[:40], exc)
@@ -3280,6 +3281,20 @@ def _apply_zero_experience_guard(
             raise CannotAnswerTruthfully(label, reason="no zero-experience option (would overstate)")
 
 
+def _checkbox_targets(answer: str, options: list[str], label: str, *, willing: bool) -> list[str]:
+    """City questions: when no saved city is offered, tick the offered ones if willing to relocate."""
+    targets = _targets_for_answer(answer, options, label)
+    if (
+        willing
+        and options
+        and _looks_like_city_select_question(label)
+        and not _is_yes_no_options(options)
+        and not any(_best_city_match(t, options) for t in targets)
+    ):
+        return _city_checkbox_targets("Yes", options)
+    return targets
+
+
 async def _fill_naukri_checkbox_mode(
     page: Page,
     label: str,
@@ -3293,9 +3308,13 @@ async def _fill_naukri_checkbox_mode(
         answer_options = await _discover_checkbox_options_playwright(page)
     if not answer_options:
         answer_options = _filter_meaningful_options(await _discover_choice_options_playwright(page))
-    targets = _targets_for_answer(answer, answer_options, label)
-    if not targets and _looks_like_city_select_question(label) and answer_options:
-        targets = _city_checkbox_targets("Yes", answer_options)
+    willing = False
+    if config is not None:
+        from ..profile.application_facts import load_application_facts
+
+        facts = load_application_facts(config)
+        willing = str(facts.get("willing_to_relocate", "Yes")).strip().lower().startswith("y")
+    targets = _checkbox_targets(answer, answer_options, label, willing=willing)
     logger.info(
         "Naukri chatbot city targets for %s: %s",
         label[:50],

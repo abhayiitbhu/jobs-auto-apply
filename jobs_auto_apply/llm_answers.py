@@ -985,7 +985,29 @@ def _numeric_nearest_option(answer: str, opts: list[str]) -> str | None:
     return best
 
 
-def map_answer_to_option(
+def _yes_over_skill_options(config: AppConfig, answer: str, options: list[str]) -> tuple[bool, str | None]:
+    """A bare "Yes" against skill names (Angular / React) must pick from skill_years, never guess.
+
+    Returns (handled, option); option is None when every rated skill offered is zero.
+    """
+    if answer.strip().lower() not in ("yes", "y", "true"):
+        return False, None
+    if any(re.match(r"(?i)\s*(yes|no)\b", o) for o in options):
+        return False, None
+    from .profile.application_facts import load_application_facts
+    from .profile.skills import skill_years_override
+    from .question_groups import _canonical_skill_id
+
+    facts = load_application_facts(config)
+    rated = [(skill_years_override(facts, _canonical_skill_id(o).replace("_", " ")), o) for o in options]
+    rated = [(years, o) for years, o in rated if years is not None]
+    if not rated:
+        return False, None
+    years, option = max(rated, key=lambda pair: pair[0])
+    return True, option if years > 0 else None
+
+
+def _map_answer_to_option(
     config: AppConfig,
     *,
     question: str,
@@ -1021,6 +1043,10 @@ def map_answer_to_option(
         )
         return None
 
+    handled, skill_option = _yes_over_skill_options(config, answer, opts)
+    if handled:
+        return skill_option
+
     deterministic = _deterministic_option_match(answer, opts)
     if deterministic is not None:
         logger.info(
@@ -1030,6 +1056,18 @@ def map_answer_to_option(
             question[:50],
         )
         return deterministic
+
+    from .answers.guard import is_fact_question
+
+    word = answer.strip().lower()
+    if is_fact_question(question):
+        # The model may reword a text answer, not judge a yes/no, a number or a place.
+        if word in ("yes", "no"):
+            return next((o for o in opts if re.match(rf"{word}\b", o.lower())), None)
+        if _numeric_answer_value(answer) is not None:
+            return _numeric_nearest_option(answer, opts)
+        if re.search(r"(?i)relocat|resid|located|living|based|location|city|cities", question):
+            return None
 
     model = _chat_model(config)
     if model is None:
@@ -1094,6 +1132,16 @@ def map_answer_to_option(
     return fallback
 
 
+def map_answer_to_option(config: AppConfig, *, question: str, options: list[str], answer: str) -> str | None:
+    """Map a known answer onto one of the options, and log what was picked."""
+    from .answers.guard import log_answer
+
+    picked = _map_answer_to_option(config, question=question, options=options, answer=answer)
+    if picked:
+        log_answer(question, picked, f"option-map:{answer[:60]}")
+    return picked
+
+
 def select_options_for_question(
     config: AppConfig,
     *,
@@ -1113,6 +1161,10 @@ def select_options_for_question(
     """
     opts = [str(o).strip() for o in options if str(o).strip()]
     if not opts:
+        return []
+    from .answers.guard import is_fact_question
+
+    if is_fact_question(question):
         return []
     model = _chat_model(config)
     if model is None:

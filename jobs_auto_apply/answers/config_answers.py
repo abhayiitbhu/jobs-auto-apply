@@ -170,6 +170,11 @@ def profile_link_config_answer(config: AppConfig, question: str) -> str | None:
 
 
 def skill_years_config_answer(config: AppConfig, question: str) -> str | None:
+    from .guard import topic_years
+
+    years = topic_years(question, load_application_facts(config))
+    if years is not None:
+        return str(int(years)) if years == int(years) else str(years)
     group_id = classify_question(question)
     if not group_id.startswith("skill:"):
         return None

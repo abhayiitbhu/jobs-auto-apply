@@ -15,6 +15,7 @@ from ..cover_letter import build_cover_letter, strip_markdown_emphasis
 from ..jd_match import jd_skip_reason
 from ..page_load import prepare_interactive_page
 from ..pending_questions import queue_unanswered
+from ..salary import salary_skip_reason
 from ..utils import (
     JobListing,
     defer_job_for_run,
@@ -910,6 +911,10 @@ async def apply_to_job(
     reason = await asyncio.to_thread(
         jd_skip_reason, config, job.title, jd_text, approved=bool(job.meta.get("approved"))
     )
+    if reason:
+        logger.info("Skipping Naukri job: %s — %s", job.title, reason)
+        return None
+    reason = salary_skip_reason(config, meta=job.meta, jd=jd_text)
     if reason:
         logger.info("Skipping Naukri job: %s — %s", job.title, reason)
         return None

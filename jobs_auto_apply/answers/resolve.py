@@ -12,6 +12,15 @@ from .config_answers import authoritative_config_answer
 from .draft import DraftResult, draft_answers_for_fields
 from .experience import is_new_experience_question
 from .fields import enrich_field_for_llm, is_free_text_field
+from .guard import (
+    RULE_SOURCES,
+    is_fact_question,
+    log_answer,
+    question_is_unlisted,
+    saved_answer_allowed,
+    saved_source,
+    set_log_job,
+)
 from .interactive import prompt_confirm_new_answer
 from .labels import interactive_prompt_lock, is_why_company_question
 from .memory_store import (
@@ -183,6 +192,8 @@ async def resolve_question_answers(
     company = getattr(job, "company", "") or ""
 
     needs_draft: list[tuple[str, dict[str, Any]]] = []
+    sources: dict[str, str] = {}
+    set_log_job(config.base_dir, job)
 
     from ..memory import load_memory
 
@@ -201,6 +212,10 @@ async def resolve_question_answers(
             answers=answers_store,
             group_index=group_index,
         )
+        origin = saved_source(answers_store, label, saved) if saved else ""
+        if saved and not saved_answer_allowed(config, answers_store, label, origin):
+            logger.info("Saved answer from %s not trusted for a factual question: %s", origin or "?", label[:60])
+            saved = None
         if saved and is_chip_range_label(saved):
             saved = canonicalize_stored_answer(label, saved, field, config)
             save_answer(
@@ -217,17 +232,22 @@ async def resolve_question_answers(
             # human answer and re-queue the same question every run.
             fill_value = resolve_fill_answer(saved, field, config)
             answers[label] = fill_value or saved
+            sources[label] = f"saved:{origin or '?'}"
             logger.info("Using saved answer for: %s", label[:60])
             continue
-        config_answer = authoritative_config_answer(config, label, field)
+        unlisted = question_is_unlisted(config, label)
+        config_answer = None if unlisted else authoritative_config_answer(config, label, field)
         if (
             config_answer
             and not is_placeholder_answer(config_answer)
             and answer_acceptable_for_field(label, config_answer, field)
         ):
-            fill_value = resolve_fill_answer(config_answer, field, config)
-            answers[label] = fill_value
+            answers[label] = resolve_fill_answer(config_answer, field, config)
+            sources[label] = "config"
             logger.info("Using config answer for: %s", label[:60])
+            continue
+        if unlisted:
+            logger.info("Skill not in skill_years, asking: %s", label[:60])
             continue
         if saved and not is_placeholder_answer(saved):
             flag_rejected_saved_answer(config.base_dir, label, saved)
@@ -247,6 +267,12 @@ async def resolve_question_answers(
 
     for label, field in needs_draft:
         draft = draft_map.get(label, DraftResult())
+        sources[label] = draft.source or "typed"
+        if is_fact_question(label) and draft.has_answer and draft.source not in RULE_SOURCES:
+            # Without a human in the loop, a model's guess about a fact is never filled.
+            if defer_new or not (use_confirm_new or use_interactive):
+                logger.info("%s may not decide a fact, asking: %s", draft.source or "LLM", label[:60])
+                continue
 
         if verify_free_text and is_free_text_field(field):
             # Open-ended text the user wants to verify: tailor "why join us" per job,
@@ -410,4 +436,8 @@ async def resolve_question_answers(
             logger.warning("Could not save interactive answer for: %s", label[:60])
             continue
         answers[label] = fill_value
+    for raw_field in questions:
+        label = enrich_field_for_llm(raw_field)["label"]
+        value = answers.get(label, "")
+        log_answer(label, value, sources.get(label, "draft") if value else "asked")
     return answers

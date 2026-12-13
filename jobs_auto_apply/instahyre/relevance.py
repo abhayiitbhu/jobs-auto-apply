@@ -16,6 +16,7 @@ from ..apply_filters import _known_experience_skills
 from ..config import AppConfig
 from ..jd_match import jd_skip_reason
 from ..role_filter import role_filter_kwargs, should_skip_no_experience_role, should_skip_role
+from ..salary import salary_skip_reason
 from ..utils import should_skip_company
 
 # "5-7 Years", "5 - 7 yrs", "5 to 7 years"
@@ -100,4 +101,4 @@ class RelevanceGate:
                 return f"needs {low}+ years (max {self._exp_max})"
             if self._exp_min is not None and high < self._exp_min:
                 return f"asks only up to {high} years (min {self._exp_min})"
-        return jd_skip_reason(self._config, panel.title, panel.jd)
+        return salary_skip_reason(self._config, jd=panel.jd) or jd_skip_reason(self._config, panel.title, panel.jd)
