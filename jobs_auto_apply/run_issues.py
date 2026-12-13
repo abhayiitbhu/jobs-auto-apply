@@ -19,9 +19,15 @@ _issues: list[RunIssue] = []
 _run_attempted_keys: set[str] = set()
 
 
-def clear_run_issues() -> None:
-    _issues.clear()
-    _run_attempted_keys.clear()
+def clear_run_issues(sources: list[str] | None = None) -> None:
+    """Forget this run's issues and attempts; only for ``sources`` when given."""
+    if sources is None:
+        _issues.clear()
+        _run_attempted_keys.clear()
+        return
+    wanted = set(sources)
+    _issues[:] = [issue for issue in _issues if issue.source not in wanted]
+    _run_attempted_keys.difference_update({key for key in _run_attempted_keys if key.split(":", 1)[0] in wanted})
 
 
 def record_run_attempt(job_key: str) -> None:

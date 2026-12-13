@@ -930,6 +930,11 @@
           "type": "boolean",
           "default": false
         },
+        "max_parallel_platforms": {
+          "type": "integer",
+          "default": 6,
+          "minimum": 1
+        },
         "dry_run": {
           "type": "boolean",
           "default": false
@@ -993,7 +998,7 @@
           }
         }
       },
-      "description": "ApplicationConfig(jobs_per_platform: 'int' = 0, max_jobs_per_run: 'int' = 0, require_review: 'bool' = False, review_dir: 'str' = 'data/review', delay_seconds_min: 'int' = 2, delay_seconds_max: 'int' = 6, daily_cap_per_platform: 'int' = 300, daily_caps: 'dict[str, int]' = <factory>, break_every_n_jobs: 'int' = 40, break_seconds_min: 'int' = 30, break_seconds_max: 'int' = 90, apply_workers: 'int' = 10, naukri_apply_workers: 'int' = 10, hirist_apply_workers: 'int' = 10, instahyre_apply_workers: 'int' = 5, parallel_platforms: 'bool' = False, dry_run: 'bool' = False, min_jd_score: 'float' = 0.0, skip_location_blocked: 'bool' = True, skip_ineligible_salary: 'bool' = True, min_inr_salary_lpa: 'float' = 25.0, apply_retries: 'int' = 1, retry_backoff_ms: 'int' = 1500, interactive_questions: 'bool' = True, confirm_new_answers: 'bool' = True, rag_answer_questions: 'bool' = True, one_job_per_company: 'bool' = True, enrich_workers: 'int' = 4, pipeline_apply: 'bool' = True, platform_delays: 'PlatformDelaysConfig' = <factory>)"
+      "description": "ApplicationConfig(jobs_per_platform: 'int' = 0, max_jobs_per_run: 'int' = 0, require_review: 'bool' = False, review_dir: 'str' = 'data/review', delay_seconds_min: 'int' = 2, delay_seconds_max: 'int' = 6, daily_cap_per_platform: 'int' = 300, daily_caps: 'dict[str, int]' = <factory>, break_every_n_jobs: 'int' = 40, break_seconds_min: 'int' = 30, break_seconds_max: 'int' = 90, apply_workers: 'int' = 10, naukri_apply_workers: 'int' = 10, hirist_apply_workers: 'int' = 10, instahyre_apply_workers: 'int' = 5, parallel_platforms: 'bool' = False, max_parallel_platforms: 'int' = 6, dry_run: 'bool' = False, min_jd_score: 'float' = 0.0, skip_location_blocked: 'bool' = True, skip_ineligible_salary: 'bool' = True, min_inr_salary_lpa: 'float' = 25.0, apply_retries: 'int' = 1, retry_backoff_ms: 'int' = 1500, interactive_questions: 'bool' = True, confirm_new_answers: 'bool' = True, rag_answer_questions: 'bool' = True, one_job_per_company: 'bool' = True, enrich_workers: 'int' = 4, pipeline_apply: 'bool' = True, platform_delays: 'PlatformDelaysConfig' = <factory>)"
     },
     "PlatformDelaysConfig": {
       "type": "object",

@@ -66,7 +66,7 @@ The entry point is `main.py`, which loads `.env` (if present) and invokes the Cl
 | Command | Description |
 |---------|-------------|
 | `run` | Search, filter, and apply automatically (or apply the approved queue if `require_review` is set). |
-| `serve` | Always-on HTTP server (uvicorn): re-applies every N minutes and exposes `GET /status` and `POST /run-now` (`--host`/`--port`, default `127.0.0.1:8765`). With `telegram.mode: listener`, Telegram Q&A runs in the same process. |
+| `serve` | Always-on HTTP server (uvicorn). With `--platform all`, every enabled platform runs its own loop every N minutes, and the wait doubles (up to 4 hours) while a platform applies to nothing or fails. At most `application.max_parallel_platforms` (default 6) apply at once. Sites that need a login with none saved are skipped. Only one server can run (`data/serve.lock`). Exposes `GET /status` (per platform) and `POST /run-now` (`--host`/`--port`, default `127.0.0.1:8765`). With `telegram.mode: listener`, Telegram Q&A runs in the same process. `scripts/run_all.sh` starts it. |
 | `review` | Collect listings per platform, then interactively approve/reject before applying. |
 | `apply-reviewed` | Submit applications only for jobs approved in the review queue. |
 | `review-status` | Show pending / approved / rejected counts per platform. |

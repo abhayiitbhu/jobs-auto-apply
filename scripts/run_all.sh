@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Two always-on apply loops, every 10 min:
-#   1) naukri + hirist + instahyre in parallel (port 8765)
-#   2) wellfound alone (Chrome profile)       (port 8766)
+# One always-on server for every enabled platform. Each platform runs its own
+# loop every 10 min, doubling the wait (up to 4 h) while it applies to nothing
+# or fails. application.max_parallel_platforms caps how many apply at once.
+# Sites that need a login nobody saved are skipped: python main.py login --platform <name>
+# A second copy refuses to start (data/serve.lock).
 cd "$(dirname "$0")/.." || exit 1
-.venv/bin/python main.py serve --platform cookie --port 8765 --interval-minutes 10 &
-.venv/bin/python main.py serve --platform wellfound --port 8766 --interval-minutes 10 &
-trap 'kill 0' INT TERM
-wait
+exec .venv/bin/python main.py serve --platform all --port 8765 --interval-minutes 10

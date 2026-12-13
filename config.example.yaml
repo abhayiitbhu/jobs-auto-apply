@@ -240,6 +240,7 @@ application:
   hirist_apply_workers: 4
   instahyre_apply_workers: 3
   parallel_platforms: false    # one platform at a time on 16GB unified memory
+  max_parallel_platforms: 6    # serve: most platforms applying at once (each its own browser)
   pipeline_apply: true         # Naukri + Wellfound: scroll while workers apply
   platform_delays:
     instahyre_ms: 200

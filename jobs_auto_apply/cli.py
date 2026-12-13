@@ -154,6 +154,29 @@ def _enabled_platforms(config: AppConfig, platform: str) -> list[str]:
     return [platform]
 
 
+def unattended_platforms(config: AppConfig, platform: str) -> tuple[list[str], list[str]]:
+    """Split the enabled platforms into (runnable unattended, needing a one-time login).
+
+    A site that requires a login and has no saved session would open a window and
+    wait for someone to sign in, every cycle, so the server leaves it out.
+    """
+    from .sites.registry import SITES
+
+    use_profile = bool(getattr(getattr(config, "browser", None), "use_chrome_profile", False))
+    runnable: list[str] = []
+    need_login: list[str] = []
+    for name in _enabled_platforms(config, platform):
+        spec = SITES.get(name)
+        logged_in = (
+            use_profile
+            or (spec is not None and not spec.login_required)
+            or (config.auth_sessions_dir / f"{name}.json").exists()
+            or config.cookies_path(name).exists()
+        )
+        (runnable if logged_in else need_login).append(name)
+    return runnable, need_login
+
+
 def _review_dir(config: AppConfig) -> str:
     return config.application.review_dir
 
@@ -250,13 +273,25 @@ def serve_cmd(
 
     import uvicorn
 
-    from .server import create_app
+    from .server import acquire_single_instance_lock, create_app
 
     # Surface config/prereq problems immediately instead of only inside the loop.
     config = load_config(config_path)
     setup_logging(config.log_path, verbose=verbose)
+    lock_path = Path(config.base_dir) / "data" / "serve.lock"
+    instance_lock = acquire_single_instance_lock(lock_path)
+    if instance_lock is None:
+        console.print(
+            f'[red]A server is already running (pid in {lock_path}). Stop it first: pkill -f "main.py serve"[/red]'
+        )
+        raise SystemExit(1)
     _check_prerequisites(config, require_resume=True)
-    enabled = _enabled_platforms(config, platform)
+    enabled, need_login = unattended_platforms(config, platform)
+    if need_login:
+        console.print(
+            f"[yellow]Skipping {', '.join(need_login)}: no saved login. "
+            "Sign in once with: python main.py login --platform <name>[/yellow]"
+        )
     channel = _active_messenger(config)
     if channel and _messenger_mode(config, channel) == "listener":
         msg = (
@@ -272,8 +307,9 @@ def serve_cmd(
         msg = "No messenger enabled — use answer-questions for deferred questions."
     console.print(
         f"[bold green]Serving on http://{host}:{port}[/bold green] — applying to "
-        f"[cyan]{', '.join(enabled) or 'none enabled'}[/cyan] every "
-        f"[cyan]{interval_minutes} min[/cyan].\n"
+        f"[cyan]{', '.join(enabled) or 'none enabled'}[/cyan], each on its own loop every "
+        f"[cyan]{interval_minutes} min[/cyan] (backs off when idle), "
+        f"up to [cyan]{config.application.max_parallel_platforms}[/cyan] at once.\n"
         f"[dim]{msg}[/dim]\n"
         "[dim]GET /status, POST /run-now. Stop with Ctrl+C.[/dim]"
     )
@@ -365,7 +401,8 @@ async def _stop_resume_sync(handles: list[tuple[asyncio.Event, asyncio.Task]]) -
             await task
 
 
-async def _run(config_path: Path, platform: str, verbose: bool) -> None:
+async def _run(config_path: Path, platform: str, verbose: bool) -> int | None:
+    """Run one apply cycle. Returns how many jobs were applied to, or None when not counted."""
     from .chrome_profile import reset_chrome_lock_flag
 
     reset_chrome_lock_flag()
@@ -405,8 +442,8 @@ async def _run(config_path: Path, platform: str, verbose: bool) -> None:
                 "[dim]Set application.parallel_platforms: true to run naukri/hirist/instahyre together.[/dim]\n"
             )
 
-        clear_run_issues()
-        clear_deferred_applies(config.applied_jobs_path)
+        clear_run_issues(sources=targets)
+        clear_deferred_applies(config.applied_jobs_path, sources=targets)
         clear_draft_answer_cache()
         if config.llm.enabled and config.llm.use_faiss_memory:
             from .embeddings import get_embeddings
@@ -424,7 +461,8 @@ async def _run(config_path: Path, platform: str, verbose: bool) -> None:
         if tech_msg:
             console.print(f"\n[yellow]{tech_msg}[/yellow]")
         await _finish_pending_questions(config, platform, targets, applied_count=total_applied)
-        clear_deferred_applies(config.applied_jobs_path)
+        clear_deferred_applies(config.applied_jobs_path, sources=targets)
+        return total_applied
     finally:
         await _stop_resume_sync(resume_handles)
 
@@ -643,7 +681,7 @@ async def _finish_pending_questions(
             prompt_on_failure=prompt_on_failure,
         )
     if answered and jobs_to_retry and config.llm.retry_pending_jobs and not config.application.dry_run:
-        clear_deferred_applies(config.applied_jobs_path)
+        clear_deferred_applies(config.applied_jobs_path, sources=targets)
         console.print("[bold]Retrying skipped jobs with new answers…[/bold]")
         try:
             retried = await retry_pending_jobs(config, jobs_to_retry)

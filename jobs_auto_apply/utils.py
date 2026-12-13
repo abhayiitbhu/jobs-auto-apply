@@ -233,16 +233,22 @@ def record_deferred_apply(
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
-def clear_deferred_applies(path: Path) -> int:
-    """Remove in-run deferred rows after apply + pending-question flow finishes."""
+def clear_deferred_applies(path: Path, sources: list[str] | None = None) -> int:
+    """Remove in-run deferred rows after apply + pending-question flow finishes.
+
+    With ``sources``, only rows of those platforms go, so a platform finishing its
+    cycle leaves the rows of platforms still running in parallel alone.
+    """
+
+    def _is_cleared(entry: Any) -> bool:
+        if not (isinstance(entry, dict) and str(entry.get("status", "")).strip() == "deferred"):
+            return False
+        return sources is None or str(entry.get("job_key", "")).split(":", 1)[0] in sources
+
     with _applied_jobs_lock:
         payload = _load_applied_payload(path)
         prev_history = len(payload["history"])
-        payload["history"] = [
-            entry
-            for entry in payload["history"]
-            if not (isinstance(entry, dict) and str(entry.get("status", "")).strip() == "deferred")
-        ]
+        payload["history"] = [entry for entry in payload["history"] if not _is_cleared(entry)]
         payload["applied"] = sorted(_blocking_job_keys_from_history(payload["history"]))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

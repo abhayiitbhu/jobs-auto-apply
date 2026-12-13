@@ -262,6 +262,7 @@ class ApplicationConfig(JsonSchemaMixin):
     hirist_apply_workers: int = 10
     instahyre_apply_workers: int = 5  # parallel Instahyre tabs (collect+apply path)
     parallel_platforms: bool = False  # run naukri + hirist + instahyre concurrently (separate browsers)
+    max_parallel_platforms: int = 6  # serve: most platform cycles (browsers) running at once
     dry_run: bool = False
     min_jd_score: float = 0.0  # skip jobs whose JD-vs-resume similarity is below this; 0 = off
     skip_location_blocked: bool = True
@@ -906,6 +907,7 @@ def load_config(path: Path) -> AppConfig:
             hirist_apply_workers=int(application.get("hirist_apply_workers", 10)),
             instahyre_apply_workers=int(application.get("instahyre_apply_workers", 5)),
             parallel_platforms=bool(application.get("parallel_platforms", False)),
+            max_parallel_platforms=max(1, int(application.get("max_parallel_platforms", 6))),
             dry_run=bool(application.get("dry_run", False)),
             skip_location_blocked=bool(application.get("skip_location_blocked", True)),
             skip_ineligible_salary=bool(application.get("skip_ineligible_salary", True)),
