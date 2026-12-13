@@ -287,6 +287,7 @@ class BrowserConfig(JsonSchemaMixin):
     chrome_user_data_dir: str = ""  # empty = auto-detect OS default Chrome folder
     chrome_profile_name: str = "Default"  # Default, Profile 1, Profile 2, ...
     chrome_channel: str = "chrome"  # use system Google Chrome (not bundled Chromium)
+    start_minimized: bool = False  # keep automation windows in the Dock (ignored when headless)
 
 
 @dataclass
@@ -926,6 +927,7 @@ def load_config(path: Path) -> AppConfig:
             chrome_user_data_dir=str(browser.get("chrome_user_data_dir", "")),
             chrome_profile_name=str(browser.get("chrome_profile_name", "Default")),
             chrome_channel=str(browser.get("chrome_channel", "chrome")),
+            start_minimized=bool(browser.get("start_minimized", False)),
         ),
         auth=AuthConfig(
             method=str(auth.get("method", "browser")),

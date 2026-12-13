@@ -311,6 +311,7 @@ address:
   country: ""
 browser:
   headless: false
+  start_minimized: false         # true = keep automation windows in the Dock
   slow_mo_ms: 40                 # small per-action delay; 0 = instant robotic clicks (bot signal)
   use_chrome_profile: true
   chrome_user_data_dir: ""

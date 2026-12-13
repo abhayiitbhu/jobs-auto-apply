@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 
@@ -55,6 +56,56 @@ _ANTI_THROTTLE_ARGS = [
 ]
 
 
+def _window_size_arg(config: AppConfig) -> str:
+    # Chrome ignores a minimize request on a window launched with --start-maximized.
+    return "--window-size=1440,1000" if config.browser.start_minimized else "--start-maximized"
+
+
+async def _window(page: Page) -> tuple:
+    session = await page.context.new_cdp_session(page)
+    window = await session.send("Browser.getWindowForTarget")
+    return session, window["windowId"], window["bounds"]["windowState"]
+
+
+async def window_state(page: Page) -> str:
+    session, _, state = await _window(page)
+    await session.detach()
+    return state
+
+
+async def set_window_state(page: Page, state: str) -> None:
+    """Minimize ("minimized") or restore ("normal") the window holding *page*."""
+    try:
+        session, window_id, _ = await _window(page)
+        await session.send("Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": state}})
+        await session.detach()
+    except Exception as exc:
+        logger.debug("Could not set window state to %s: %s", state, exc)
+
+
+_worker_tab_lock = asyncio.Lock()
+
+
+async def new_worker_tab(context: BrowserContext) -> Page:
+    """Open a tab without un-minimizing the window (``context.new_page()`` restores it)."""
+    pages = context.pages
+    if not pages or await window_state(pages[0]) != "minimized":
+        return await context.new_page()
+
+    # One at a time, so each caller claims the tab it asked for.
+    async with _worker_tab_lock:
+        session = await context.new_cdp_session(pages[0])
+        info = await session.send("Target.getTargetInfo")
+        marker = f"about:blank#worker-{uuid4().hex}"
+        async with context.expect_page(lambda page: page.url == marker) as opened:
+            await session.send(
+                "Target.createTarget",
+                {"url": marker, "background": True, "browserContextId": info["targetInfo"]["browserContextId"]},
+            )
+        await session.detach()
+        return await opened.value
+
+
 def _browser_launch_kwargs(config: AppConfig) -> dict:
     kwargs: dict = {
         "headless": config.browser.headless,
@@ -64,7 +115,7 @@ def _browser_launch_kwargs(config: AppConfig) -> dict:
     if config.browser.chrome_channel:
         kwargs["channel"] = config.browser.chrome_channel
     if not config.browser.headless:
-        kwargs["args"] = [*kwargs["args"], "--start-maximized"]
+        kwargs["args"] = [*kwargs["args"], _window_size_arg(config)]
     return kwargs
 
 
@@ -127,7 +178,7 @@ async def _launch_chrome_profile_context(playwright, config: AppConfig) -> Brows
         "ignore_default_args": ["--enable-automation"],
     }
     if not config.browser.headless:
-        launch_kwargs["args"].append("--start-maximized")
+        launch_kwargs["args"].append(_window_size_arg(config))
     launch_kwargs.update(
         {k: v for k, v in _browser_launch_kwargs(config).items() if k in ("headless", "slow_mo", "channel")}
     )
@@ -152,7 +203,7 @@ def _registrable(host: str) -> str:
 _popup_tasks: set[asyncio.Future] = set()
 
 
-async def _install_external_guard(context: BrowserContext, origin: str) -> None:
+async def _install_external_guard(context: BrowserContext, origin: str, *, minimized: bool = False) -> None:
     """Abort top-level navigations (incl. popups / new tabs) to hosts outside the portal.
 
     Job portals redirect "Apply on company site" jobs to external ATS pages; those are never
@@ -188,6 +239,8 @@ async def _install_external_guard(context: BrowserContext, origin: str) -> None:
             with suppress(Exception):
                 if await new_page.opener() is not None:
                     await new_page.close()
+                    if minimized and context.pages:
+                        await set_window_state(context.pages[0], "minimized")
 
         task = asyncio.ensure_future(_close_if_popup())
         _popup_tasks.add(task)
@@ -333,7 +386,11 @@ async def browser_session(
             except Exception as exc:
                 logger.warning("Cookie injection failed: %s", exc)
 
-        await _install_external_guard(context, origin)
+        minimized = config.browser.start_minimized and not config.browser.headless
+        await _install_external_guard(context, origin, minimized=minimized)
+        if minimized:
+            pages = context.pages
+            await set_window_state(pages[0] if pages else await context.new_page(), "minimized")
         page = await _prepare_page(context, origin)
         logger.info("Opening %s and verifying session...", platform_label)
 
@@ -379,6 +436,7 @@ async def browser_session(
                     f"{platform_label} needs interactive Google login. "
                     "Set browser.headless: false, or enable browser.use_chrome_profile: true"
                 )
+            await set_window_state(page, "normal")
             logged_in = await wait_for_manual_login(
                 page,
                 verify_fn=verify_fn,
@@ -403,6 +461,7 @@ async def browser_session(
                 "temporary Wellfound block — wait 30–60 min, keep apply_workers low, then retry.\n"
                 "You can also sign in in the Playwright window below (same Google account).\n"
             )
+            await set_window_state(page, "normal")
             logged_in = await wait_for_manual_login(
                 page,
                 verify_fn=verify_fn,
@@ -428,6 +487,8 @@ async def browser_session(
             raise RuntimeError(f"Could not log in to {platform_label}.")
 
         logger.info("%s session ready for '%s'", platform_label, config.user.expected_display_name)
+        if minimized:
+            await set_window_state(page, "minimized")
         if use_chrome_profile and storage_path:
             try:
                 await _save_session(context, storage_path)

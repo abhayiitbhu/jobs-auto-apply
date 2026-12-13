@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 
 from playwright.async_api import BrowserContext, Page
 
+from .browser import new_worker_tab
 from .config import AppConfig
 from .run_issues import record_run_attempt
 from .technical_failures import record_technical_failure
@@ -258,7 +259,7 @@ async def run_apply_batch(
     async def _one(job: JobListing, index: int) -> bool | None:
         async with sem:
             try:
-                tab = await context.new_page()
+                tab = await new_worker_tab(context)
             except Exception as exc:
                 if is_target_closed_error(exc):
                     raise BrowserClosed("context closed before opening tab") from exc

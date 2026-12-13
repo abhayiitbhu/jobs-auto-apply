@@ -5,6 +5,7 @@ import logging
 
 from playwright.async_api import BrowserContext, Page
 
+from ..browser import new_worker_tab
 from ..config import AppConfig
 from ..job_selection import load_applied_companies
 from ..limits import apply_cap, scrape_limit
@@ -160,7 +161,7 @@ async def run_wellfound_pipeline(
                 await queue.put(None)
 
     async def worker(worker_id: int) -> None:
-        tab = await context.new_page()
+        tab = await new_worker_tab(context)
         try:
             while True:
                 if blocked.is_set():

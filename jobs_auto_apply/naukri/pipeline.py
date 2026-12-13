@@ -10,6 +10,7 @@ from playwright.async_api import BrowserContext, Page
 
 from ..apply_filters import filter_pending_jobs
 from ..apply_runner import ApplyBatchStopped, _apply_job_with_retries, is_target_closed_error
+from ..browser import new_worker_tab
 from ..config import AppConfig
 from ..limits import scrape_limit
 from ..utils import JobListing, load_applied_jobs
@@ -115,7 +116,7 @@ async def run_naukri_pipeline(
 
     async def worker(worker_id: int) -> None:
         try:
-            tab = await context.new_page()
+            tab = await new_worker_tab(context)
         except Exception as exc:
             if is_target_closed_error(exc):
                 stop.set()
