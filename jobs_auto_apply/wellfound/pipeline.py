@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 
 from playwright.async_api import BrowserContext, Page
 
 from ..browser import new_worker_tab
 from ..config import AppConfig
-from ..job_selection import load_applied_companies
+from ..jd_match import jd_skip_reason
+from ..job_selection import best_new_per_company, load_applied_companies
 from ..limits import apply_cap, scrape_limit
 from ..pacing import DailyCapReached, pace_before_apply, record_applied
+from ..review import enrich_job_for_review
 from ..role_filter import filter_skipped_roles, role_filter_kwargs
 from ..salary import is_job_salary_eligible, parse_salary_ranges
 from ..utils import JobListing, company_key, filter_skipped_companies, job_key
@@ -101,6 +104,32 @@ def _quick_skip(job: JobListing, config: AppConfig, applied_ids: set[str]) -> bo
     return False
 
 
+async def _best_per_company(context: BrowserContext, config: AppConfig, jobs: list[JobListing]) -> list[JobListing]:
+    """One role per company, reading full job pages only where a company has several."""
+    counts = Counter(company_key(job.company) for job in jobs)
+    sem = asyncio.Semaphore(max(1, config.application.enrich_workers))
+
+    async def usable(job: JobListing) -> bool:
+        key = company_key(job.company)
+        if not key or counts[key] < 2:
+            return True
+        async with sem:
+            tab = await context.new_page()
+            try:
+                await enrich_job_for_review(tab, config, job, with_cover_letter=False)
+            except Exception as exc:
+                logger.warning("Could not read %s @ %s: %s", job.title, job.company, exc)
+                return False
+            finally:
+                await tab.close()
+        if job.meta.get("eligible_to_apply") is False:
+            return False
+        return not await asyncio.to_thread(jd_skip_reason, config, job.title, job.description)
+
+    keep = await asyncio.gather(*[usable(job) for job in jobs])
+    return best_new_per_company(config, [job for job, ok in zip(jobs, keep, strict=True) if ok])
+
+
 async def run_wellfound_pipeline(
     page: Page,
     context: BrowserContext,
@@ -112,8 +141,8 @@ async def run_wellfound_pipeline(
     """
     Stream listings from the search feed while workers process jobs end-to-end.
 
-    One browser tab per worker: open job → enrich → apply → next job.
-    The main tab keeps scrolling and feeds the queue.
+    The main tab scrolls the whole search page and keeps the best role per company.
+    Then one browser tab per worker: open job → enrich → apply → next job.
     """
     workers_n = max(1, config.application.apply_workers)
     limit = scrape_limit(config.application.max_jobs_per_run, multiplier=1)
@@ -135,6 +164,7 @@ async def run_wellfound_pipeline(
     capped = asyncio.Event()
 
     async def producer() -> None:
+        found: list[JobListing] = []
         try:
             async for job in iter_job_listings(page, limit):
                 if blocked.is_set() or capped.is_set():
@@ -153,9 +183,14 @@ async def run_wellfound_pipeline(
                     async with stats_lock:
                         stats["skipped_quick"] += 1
                     continue
-                await queue.put(job)
-                async with stats_lock:
-                    stats["queued"] += 1
+                found.append(job)
+            if not blocked.is_set() and not capped.is_set():
+                for job in await _best_per_company(context, config, found):
+                    if blocked.is_set() or capped.is_set():
+                        break
+                    await queue.put(job)
+                    async with stats_lock:
+                        stats["queued"] += 1
         finally:
             for _ in range(workers_n):
                 await queue.put(None)
