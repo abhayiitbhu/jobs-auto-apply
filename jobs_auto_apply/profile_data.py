@@ -62,6 +62,13 @@ Work experience:
 """
 
 
+def _text(item: object) -> str:
+    # An unquoted "Label: text" bullet parses as a one-key mapping in YAML.
+    if isinstance(item, dict):
+        return "; ".join(f"{k}: {v}" for k, v in item.items())
+    return str(item)
+
+
 def load_resume_facts(base_dir: Path) -> ResumeFacts:
     path = base_dir / "profile" / "resume_facts.yaml"
     if not path.exists():
@@ -75,6 +82,9 @@ def load_resume_facts(base_dir: Path) -> ResumeFacts:
         location=str(raw.get("location", "")),
         education=str(raw.get("education", "")),
         technical_skills=dict(raw.get("technical_skills", {})),
-        experience=list(raw.get("experience", [])),
+        experience=[
+            {**role, "highlights": [_text(h) for h in role.get("highlights") or []]}
+            for role in raw.get("experience", [])
+        ],
         profile_summary=str(raw.get("profile_summary", "")).strip(),
     )

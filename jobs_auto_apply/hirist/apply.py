@@ -30,6 +30,7 @@ logger = logging.getLogger("job_apply")
 
 async def _page_jd(page: Page, *, body_fallback: bool = True) -> str:
     for sel in (
+        '[data-testid="job-description-container"]',
         '[class*="job-description"]',
         '[class*="JobDescription"]',
         '[class*="description"]',
