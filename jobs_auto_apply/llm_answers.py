@@ -1300,6 +1300,33 @@ def generate_join_reason(
         return None
 
 
+def generate_founder_note_llm(config: AppConfig, *, founder: str, job_title: str, company: str, jd: str) -> str | None:
+    """A short message to a startup founder. ``None`` if the LLM is unavailable."""
+    model = _chat_model(config, num_predict=max(config.llm.max_tokens, 320))
+    if model is None:
+        return None
+    system = SystemMessage(
+        content=(
+            f"You are {config.user.name}, writing a short first message to {founder or 'the founder'} "
+            f"at {company} about the {job_title} role.\n"
+            "80 to 100 words, plain text, first person, casual and direct, like a person typing it.\n"
+            f"Start with exactly 'Hi {founder or 'there'},'. Say one concrete thing you built that fits "
+            "this role, and one specific reason this company interests you, then ask for a short chat.\n"
+            "Use ONLY the profile and job description. Never invent employers, projects or numbers. "
+            "Say 'I built' or 'I worked on'; say 'led' only if that profile line says led. Claim no results, "
+            "revenue or impact the profile does not state. "
+            "No subject line, no bullet points, no bold, no salary, no phone number. "
+            f"End with your first name only.\n\n=== PROFILE ===\n{_build_application_context(config)}"
+        )
+    )
+    try:
+        reply = model.invoke([system, HumanMessage(content=f"Job description:\n{jd[:2500]}")])
+    except Exception as exc:
+        logger.warning("Founder note LLM failed: %s", exc)
+        return None
+    return str(reply.content or "").strip() or None
+
+
 def generate_cover_letter_llm(
     config: AppConfig,
     *,

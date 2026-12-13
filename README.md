@@ -10,7 +10,9 @@ Everything is **domain-agnostic**: the role filters, skill mappings, answer engi
 | Naukri | Quick apply + chatbot screening on naukri.com |
 | Hirist | One-click apply + screening form on hirist.tech |
 | Instahyre | One-click apply on the opportunities feed |
-| TokyoDev, Japan Dev, Work at a Startup, NaukriGulf, LHH, Weekday | Generic board engine: collects job links from `search_urls`, applies on-site only; jobs that link out to a company career site are always skipped (`sites:` in config) |
+| Work at a Startup | Message to the founder, one best-match role per company (`login --platform workatastartup` first) |
+| Cutshort | Message to the recruiter from the job page (`python main.py login --platform cutshort`, then `run --platform cutshort`) |
+| TokyoDev, Japan Dev, NaukriGulf, LHH, Weekday | Generic board engine: collects job links from `search_urls`, applies on-site only; jobs that link out to a company career site are always skipped (`sites:` in config) |
 | Lemon.io, TopHire, Arc.dev, Underdog.io, Turing, Toptal | Talent networks: one-time "join" application, submitted once (`sites:` in config) |
 
 ## How it works

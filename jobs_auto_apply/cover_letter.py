@@ -250,7 +250,9 @@ def generate_cover_letter_dynamic(config: AppConfig, *, job: JobListing, jd: str
         max_words=config.cover_letter.max_words,
     )
     if llm_letter:
-        return llm_letter
+        # The local model sometimes copies the reference letter's placeholders through.
+        org = job.company or "your organisation"
+        return llm_letter.replace("{{company}}", org).replace("{{title}}", job.title or "this role")
 
     if reference:
         return _adapt_reference_cover_letter(config, job=job, jd=jd, facts=facts, reference=reference)

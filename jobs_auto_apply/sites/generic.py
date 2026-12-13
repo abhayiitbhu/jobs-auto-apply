@@ -12,11 +12,13 @@ from urllib.parse import urldefrag, urljoin, urlparse
 from playwright.async_api import BrowserContext, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
+from .. import cutshort, yc
 from ..apply_runner import run_apply_batch
 from ..config import AppConfig, SiteFiltersConfig
 from ..cookies import inject_cookies as _inject
 from ..jd import extract_job_description
 from ..jd_match import jd_skip_reason
+from ..job_selection import best_new_per_company
 from ..page_load import goto_settled
 from ..salary import salary_skip_reason
 from ..site_form import apply_on_site_form
@@ -24,6 +26,9 @@ from ..utils import JobListing, job_key, save_applied_job
 from .registry import SITES, SiteSpec
 
 logger = logging.getLogger("job_apply")
+
+# Sites with their own module: full job text arrives with the listing.
+_OWN_MODULES = {"cutshort": cutshort, "workatastartup": yc}
 
 _LOGIN_RE = re.compile(r"^\s*(log\s*in|sign\s*in|login)\s*$", re.I)
 _APPLY_RE = re.compile(r"apply|view job|company (website|site)|visit", re.I)
@@ -76,10 +81,20 @@ def make_verify_logged_in(spec: SiteSpec):
     async def verify(page: Page, expected_name: str) -> bool:
         if not spec.login_required:
             return True
+        # Mid sign-in (another host or a login page): navigating would wipe what the user is typing.
+        here = page.url
+        if here.startswith("http") and (
+            _is_offsite(here, spec.origin) or any(w in urlparse(here).path.lower() for w in ("/login", "/signin"))
+        ):
+            return False
         await page.goto(spec.apply_url or spec.origin, wait_until="domcontentloaded")
         await page.wait_for_timeout(2500)
         path = urlparse(page.url).path.lower()
-        if any(w in path for w in ("/login", "/signin", "/sign-in")) or "account.ycombinator.com" in page.url:
+        if (
+            any(w in path for w in ("/login", "/signin", "/sign-in"))
+            or "account.ycombinator.com" in page.url
+            or "redirect_url=" in page.url
+        ):
             return False
         for role in ("link", "button"):
             ctl = page.get_by_role(role, name=_LOGIN_RE)
@@ -122,6 +137,11 @@ async def _scroll(page: Page, rounds: int) -> None:
 async def collect_job_listings(page: Page, config: AppConfig, key: str, limit: int) -> list[JobListing]:
     spec = SITES[key]
     filters = site_filters(config, key)
+
+    if key in _OWN_MODULES:
+        urls = filters.search_urls or list(spec.search_urls)
+        jobs = await _OWN_MODULES[key].collect_job_listings(page, urls, filters.max_pages, config)
+        return jobs[:limit] if limit else jobs
 
     if spec.kind == "talent":
         url = filters.apply_url or spec.apply_url
@@ -245,12 +265,28 @@ async def apply_to_site_job(
     return True
 
 
+def _eligible_best(config: AppConfig, jobs: list[JobListing]) -> list[JobListing]:
+    eligible = [
+        job
+        for job in jobs
+        if not salary_skip_reason(config, meta=job.meta, jd=job.description)
+        and not jd_skip_reason(config, job.title, job.description, approved=bool(job.meta.get("approved")))
+    ]
+    return best_new_per_company(config, eligible)
+
+
 def make_apply_batch(key: str):
     spec = SITES[key]
 
     async def apply_batch(page: Page, context: BrowserContext, jobs: list[JobListing], config: AppConfig) -> int:
         async def apply_one(pg: Page, ctx: BrowserContext | None, job: JobListing, cfg: AppConfig):
+            if key in _OWN_MODULES:
+                return await _OWN_MODULES[key].apply_to_job(pg, ctx, job, cfg)
             return await apply_to_site_job(pg, ctx, job, cfg, spec)
+
+        if key in _OWN_MODULES:
+            # Gate before choosing, so a company's best role is one that can actually be applied to.
+            jobs = await asyncio.to_thread(_eligible_best, config, jobs)
 
         # Shared path: daily cap, pacing, block detection, retries.
         return await run_apply_batch(jobs, config, page, context, apply_one, workers=1)

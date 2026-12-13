@@ -39,6 +39,14 @@ class SiteSpec:
 
 _SPECS = (
     SiteSpec(
+        key="cutshort",
+        label="Cutshort",
+        origin="https://cutshort.io",
+        login_url="https://cutshort.io/profile/all-jobs",
+        apply_url="https://cutshort.io/profile/all-jobs",  # used to verify the login
+        cookie_domain=".cutshort.io",
+    ),
+    SiteSpec(
         key="lemon",
         label="Lemon.io",
         origin="https://lemon.io",
@@ -120,7 +128,9 @@ _SPECS = (
         label="Work at a Startup (YC)",
         origin="https://www.workatastartup.com",
         login_url="https://account.ycombinator.com/?continue=https%3A%2F%2Fwww.workatastartup.com%2F",
-        search_urls=("https://www.workatastartup.com/jobs",),
+        search_urls=(
+            "https://www.workatastartup.com/companies?jobType=fulltime&role=eng&sortBy=created_desc&layout=list-compact",
+        ),
         job_href_pattern=r"/jobs/\d+",
         cookie_domain=".workatastartup.com",
     ),

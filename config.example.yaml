@@ -373,9 +373,10 @@ state:
 # Run one with: python main.py run --platform tokyodev
 # ---------------------------------------------------------------------------
 sites:
+  cutshort:       {enabled: false, filters: {max_pages: 40}}  # optional search_urls: ["https://cutshort.io/profile/all-jobs?..."]
   tokyodev:       {enabled: false, filters: {search_urls: ["https://www.tokyodev.com/jobs"]}}
   japandev:       {enabled: false, filters: {search_urls: ["https://japan-dev.com/jobs"]}}
-  workatastartup: {enabled: false, filters: {search_urls: ["https://www.workatastartup.com/jobs"]}}
+  workatastartup: {enabled: false, filters: {max_pages: 40, search_urls: ["https://www.workatastartup.com/companies?jobType=fulltime&role=eng&sortBy=created_desc&layout=list-compact"]}}
   naukrigulf:     {enabled: false, filters: {search_urls: ["https://www.naukrigulf.com/software-engineer-jobs"]}}
   lhh:            {enabled: false, filters: {search_urls: []}}      # paste your LHH search URL(s)
   weekday:        {enabled: false, filters: {search_urls: []}}      # paste your Weekday feed URL(s)

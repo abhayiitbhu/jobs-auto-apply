@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, TypeVar
 
 from .config import AppConfig
@@ -211,6 +211,28 @@ def pick_best_per_company(
             logger.info("Skipped %s @ %s — %s", job.title, job.company, reason)
 
     return winners, skipped
+
+
+def best_new_per_company(config: AppConfig, jobs: list[T]) -> list[T]:
+    """The best-fitting job at each company not applied to yet, in the order given.
+
+    Agency posts group by ``meta["client_name"]``, the employer they hire for.
+    """
+    if not config.application.one_job_per_company:
+        return jobs
+    applied = load_applied_companies(config.applied_jobs_path)
+    by_id: dict[str, T] = {}
+    keyed = []
+    for job in jobs:
+        name = str(job.meta.get("client_name") or job.company)
+        if company_key(name) == company_key("Unknown company"):
+            name = ""  # an unread name is not a shared employer
+        if company_key(name) in applied:
+            continue
+        by_id[job.job_id] = job
+        keyed.append(replace(job, company=name))
+    winners = {job.job_id for job in pick_best_per_company(config, keyed)[0]}
+    return [job for job_id, job in by_id.items() if job_id in winners]
 
 
 def load_applied_companies(applied_jobs_path) -> set[str]:
