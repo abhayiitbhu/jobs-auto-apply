@@ -73,6 +73,20 @@ def _record_location_blocked(config: AppConfig, job: JobListing) -> None:
     )
 
 
+async def _skip_if_external(page: Page, config: AppConfig, job: JobListing) -> bool:
+    """True, and remembered for good, when the job only offers the company's own site."""
+    if await page.get_by_role("button", name=re.compile(r"^\s*apply on website\s*$", re.I)).count() == 0:
+        return False
+    record_abandoned_apply(
+        config.applied_jobs_path,
+        job_key(job.source, job.job_id),
+        {"source": "wellfound", "title": job.title, "company": job.company, "url": job.url},
+        reason="external apply",
+    )
+    logger.info("Skipping external apply (apply on website): %s @ %s", job.title, job.company)
+    return True
+
+
 def _queue_missing(
     config: AppConfig,
     job: JobListing,
@@ -320,11 +334,13 @@ async def process_wellfound_job(
 
     submitted = await _submit_application_modal(page)
     if not submitted:
-        logger.warning("%sCould not submit application for %s", prefix, job.url)
+        external = await _skip_if_external(page, config, job)
+        if not external:
+            logger.warning("%sCould not submit application for %s", prefix, job.url)
         await close_apply_modal(page)
         if company_gate is not None:
             company_gate.release(job.company)
-        return False
+        return None if external else False
 
     if not await _verify_wellfound_submit(page, job, prefix=prefix, company_gate=company_gate):
         return False
@@ -375,6 +391,15 @@ async def _submit_application_modal(page: Page) -> bool:
                     return True
             except PlaywrightTimeout:
                 continue
+    # Say what was on screen instead, so the failure can be fixed from the log.
+    buttons = [
+        f"{' '.join(text.split())[:40]!r}{'' if enabled else ' (disabled)'}"
+        for text, enabled in await page.locator("button:visible").evaluate_all(
+            "els => els.map(e => [e.innerText, !e.disabled])"
+        )
+        if text.strip()
+    ]
+    logger.warning("No send button clicked. Visible buttons: %s", ", ".join(buttons[-8:]) or "none")
     return False
 
 
@@ -513,9 +538,11 @@ async def apply_to_job(
 
     submitted = await _submit_application_modal(page)
     if not submitted:
-        logger.warning("Could not submit application for %s", job.url)
+        external = await _skip_if_external(page, config, job)
+        if not external:
+            logger.warning("Could not submit application for %s", job.url)
         await close_apply_modal(page)
-        return False
+        return None if external else False
 
     if not await _verify_wellfound_submit(page, job):
         return False

@@ -15,6 +15,7 @@ from ..pacing import DailyCapReached, pace_before_apply, record_applied
 from ..review import enrich_job_for_review
 from ..role_filter import filter_skipped_roles, role_filter_kwargs
 from ..salary import is_job_salary_eligible, parse_salary_ranges
+from ..technical_failures import clear_technical_failure, record_technical_failure
 from ..utils import JobListing, company_key, filter_skipped_companies, job_key
 from .apply import process_wellfound_job
 from .guard import (
@@ -282,7 +283,18 @@ async def run_wellfound_pipeline(
                 if blocked.is_set():
                     break
 
-                if not success and result is False:
+                if success:
+                    clear_technical_failure(config.base_dir, job_key(job.source, job.job_id))
+                elif result is False:
+                    record_technical_failure(
+                        config.base_dir,
+                        job_key=job_key(job.source, job.job_id),
+                        source=job.source,
+                        title=job.title,
+                        company=job.company,
+                        url=job.url,
+                        reason=f"apply not completed after {max_attempts} attempt(s)",
+                    )
                     async with stats_lock:
                         stats["failed"] += 1
 

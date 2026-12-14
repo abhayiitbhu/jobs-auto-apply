@@ -4,7 +4,7 @@ import logging
 import re
 from pathlib import Path
 
-from playwright.async_api import Page
+from playwright.async_api import Locator, Page
 
 from .config import AppConfig, UserConfig
 from .cookies import split_name
@@ -20,6 +20,10 @@ APPLY_BUTTON_RE = re.compile(
     re.I,
 )
 SUBMIT_RE = re.compile(r"submit(\s+application)?|send\s+application|apply\s+now", re.I)
+_TEXT_FIELD = (
+    "textarea, input:not([type=radio]):not([type=checkbox]):not([type=file])"
+    ":not([type=hidden]):not([type=submit]):not([type=button]):not([type=search])"
+)
 
 
 async def _click_first_matching(page: Page, pattern: re.Pattern[str], *, role: str = "button") -> bool:
@@ -46,14 +50,29 @@ async def _fill_by_patterns(page: Page, patterns: list[str], value: str) -> bool
             f'input[name*="{pattern}" i], input[id*="{pattern}" i], '
             f'input[placeholder*="{pattern}" i], input[aria-label*="{pattern}" i]'
         )
-        if await field.count() > 0:
-            await field.first.fill(value)
+        if await _fill_first_text_field(field, value):
             return True
-        label = page.get_by_label(re.compile(pattern, re.I))
-        if await label.count() > 0:
-            await label.first.fill(value)
+        if await _fill_first_text_field(page.get_by_label(re.compile(pattern, re.I)), value):
             return True
     return False
+
+
+async def _fill_first_text_field(matches: Locator, value: str) -> bool:
+    """Name patterns also hit radios, hidden inputs and plain labelled elements: skip those."""
+    fields = matches.and_(matches.page.locator(_TEXT_FIELD))
+    for i in range(await fields.count()):
+        item = fields.nth(i)
+        if await item.is_visible() and await item.is_editable():
+            await item.fill(value)
+            return True
+    return False
+
+
+async def has_resume_or_message_field(page: Page) -> bool:
+    """False for a name-and-email signup gate, which is not an application."""
+    if await page.locator('input[type="file"]').count() > 0:
+        return True
+    return await page.locator("textarea:visible").count() > 0
 
 
 async def _upload_resume(page: Page, resume_path: Path) -> bool:
@@ -104,8 +123,13 @@ async def _submit_form(page: Page) -> bool:
     return False
 
 
-async def apply_on_site_form(page: Page, *, job: JobListing, config: AppConfig, url: str | None = None) -> bool:
-    """Fill and submit a plain application form on the site itself (no external ATS)."""
+async def apply_on_site_form(
+    page: Page, *, job: JobListing, config: AppConfig, url: str | None = None, require_form: bool = False
+) -> bool | None:
+    """Fill and submit a plain application form on the site itself (no external ATS).
+
+    None means there is no application form to fill (only with ``require_form``).
+    """
     target_url = url or job.url
     logger.info("Opening application page: %s", target_url)
     await goto_settled(page, target_url)
@@ -117,6 +141,12 @@ async def apply_on_site_form(page: Page, *, job: JobListing, config: AppConfig, 
     if config.application.dry_run:
         logger.info("[DRY RUN] Would fill form at %s", page.url)
         return False
+
+    if require_form:
+        await page.wait_for_timeout(1500)
+        if not await has_resume_or_message_field(page):
+            logger.info("No application form (apply by hand): %s @ %s", job.title, target_url)
+            return None
 
     await _fill_standard_fields(page, config.user)
     resume_ok = await _upload_resume(page, config.resume_path)

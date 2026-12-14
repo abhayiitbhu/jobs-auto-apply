@@ -225,7 +225,7 @@ async def resolve_apply_target(page: Page, context: BrowserContext, spec: SiteSp
 
 async def apply_to_site_job(
     page: Page, context: BrowserContext, job: JobListing, config: AppConfig, spec: SiteSpec
-) -> bool:
+) -> bool | None:
     if spec.kind == "talent":
         # A general talent-network form: there is no job description to score.
         target = job.url
@@ -253,8 +253,9 @@ async def apply_to_site_job(
         logger.info("[DRY RUN] Would apply via %s for %s @ %s", target, job.title, job.company)
         return None
 
-    if not await apply_on_site_form(page, job=job, config=config, url=target):
-        return False
+    submitted = await apply_on_site_form(page, job=job, config=config, url=target, require_form=spec.require_form)
+    if not submitted:
+        return submitted
 
     save_applied_job(
         config.applied_jobs_path,
@@ -284,7 +285,10 @@ def make_apply_batch(key: str):
                 return await _OWN_MODULES[key].apply_to_job(pg, ctx, job, cfg)
             return await apply_to_site_job(pg, ctx, job, cfg, spec)
 
-        if key in _OWN_MODULES:
+        if key == "workatastartup":
+            # 5 sends a week: rank every listing and spend them on the best fits only.
+            jobs = await asyncio.to_thread(yc.choose_jobs, config, jobs)
+        elif key in _OWN_MODULES:
             # Gate before choosing, so a company's best role is one that can actually be applied to.
             jobs = await asyncio.to_thread(_eligible_best, config, jobs)
 

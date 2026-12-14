@@ -1559,9 +1559,9 @@ def _is_other_city_only_options(options: list[str]) -> bool:
     opts = _filter_meaningful_options(options)
     if not opts:
         return False
-    if not any(re.search(r"\bother\s*city\b|^other$", o, re.I) for o in opts):
+    if not any(re.search(r"\bother\s*city\b|^others?$", o, re.I) for o in opts):
         return False
-    return all(re.search(r"\bother\s*city\b|^other$", o, re.I) or _looks_like_city_option(o) for o in opts)
+    return all(re.search(r"\bother\s*city\b|^others?$", o, re.I) or _looks_like_city_option(o) for o in opts)
 
 
 def _looks_like_years_range_options(options: list[str]) -> bool:
@@ -2597,7 +2597,7 @@ async def _fill_other_city_location(page: Page, city: str, options: list[str], l
     type the real city into the text input it reveals. Reuses the tested choice + text
     fill paths so it degrades to a normal text fill if no input appears."""
     other = next(
-        (o for o in options if re.search(r"\bother\s*city\b|^other$", o.strip(), re.I)),
+        (o for o in options if re.search(r"\bother\s*city\b|^others?$", o.strip(), re.I)),
         None,
     )
     if not other or not city.strip():
@@ -3904,7 +3904,7 @@ async def fill_naukri_chatbot_question(
         from ..answers.location import _is_location_value_question
 
         if (
-            any(re.search(r"\bother\s*city\b|^other$", o.strip(), re.I) for o in answer_options)
+            any(re.search(r"\bother\s*city\b|^others?$", o.strip(), re.I) for o in answer_options)
             and (_is_location_value_question(label) or _looks_like_city_select_question(label))
             and await _fill_other_city_location(page, answer, answer_options, label)
         ):

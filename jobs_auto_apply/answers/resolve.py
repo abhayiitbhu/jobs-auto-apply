@@ -22,6 +22,7 @@ from .guard import (
     set_log_job,
 )
 from .interactive import prompt_confirm_new_answer
+from .interview_dates import nearest_interview_date_answer
 from .labels import interactive_prompt_lock, is_why_company_question
 from .memory_store import (
     build_answer_group_index,
@@ -204,6 +205,12 @@ async def resolve_question_answers(
     for raw_field in questions:
         field = enrich_field_for_llm(raw_field)
         label = field["label"]
+        interview_date = nearest_interview_date_answer(label, field)
+        if interview_date:
+            answers[label] = interview_date
+            sources[label] = "rule:interview_date"
+            logger.info("Nearest interview date %r for: %s", interview_date, label[:60])
+            continue
         saved = get_saved_answer(
             config.base_dir,
             label,

@@ -30,6 +30,8 @@ class SiteSpec:
     apply_url: str = ""  # talent sites: the "join / apply" page
     # Regex matched against an anchor's path (+query) to recognise a job-detail link.
     job_href_pattern: str = r"/jobs?/[^/?#]+"
+    # Apply opens a signup gate on some postings: submit only if a resume or message field shows.
+    require_form: bool = False
     notes: str = field(default="", compare=False)
 
     @property
@@ -151,6 +153,7 @@ _SPECS = (
         search_urls=("https://japan-dev.com/jobs",),
         job_href_pattern=r"/jobs/[^/?#]+/[^/?#]+",
         cookie_domain=".japan-dev.com",
+        require_form=True,
     ),
 )
 

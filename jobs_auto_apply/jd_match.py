@@ -83,6 +83,16 @@ def _resume_text(path: str, mtime: float) -> str:
     return " ".join(page.extract_text() or "" for page in PdfReader(path).pages)
 
 
+def resume_jd_score(config: AppConfig, jd: str) -> float | None:
+    """This JD's fit against the resume, or None when the JD, resume or model is unavailable."""
+    model = get_embeddings(config.llm.embeddings_model)
+    if not model:
+        return None
+    path = config.resume_path
+    resume = _resume_text(str(path), path.stat().st_mtime)
+    return score_jd(jd, resume, model.embed_documents, config.profile.core_skills)
+
+
 def jd_skip_reason(config: AppConfig, title: str, jd: str, *, approved: bool = False) -> str | None:
     """Why this job should be skipped for low JD match, or None to go ahead.
 
@@ -93,10 +103,7 @@ def jd_skip_reason(config: AppConfig, title: str, jd: str, *, approved: bool = F
     if approved or minimum <= 0:
         return None
     try:
-        model = get_embeddings(config.llm.embeddings_model)
-        path = config.resume_path
-        resume = _resume_text(str(path), path.stat().st_mtime)
-        score = score_jd(jd, resume, model.embed_documents, config.profile.core_skills) if model else None
+        score = resume_jd_score(config, jd)
     except Exception as exc:
         logger.warning("JD match unavailable (%s) - not filtering %r", exc, title)
         return None

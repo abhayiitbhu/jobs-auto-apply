@@ -1301,17 +1301,23 @@ def generate_join_reason(
 
 
 def generate_founder_note_llm(config: AppConfig, *, founder: str, job_title: str, company: str, jd: str) -> str | None:
-    """A short message to a startup founder. ``None`` if the LLM is unavailable."""
-    model = _chat_model(config, num_predict=max(config.llm.max_tokens, 320))
+    """A short pitch to a startup founder. ``None`` if the LLM is unavailable."""
+    model = _chat_model(config, num_predict=max(config.llm.max_tokens, 380))
     if model is None:
         return None
     system = SystemMessage(
         content=(
-            f"You are {config.user.name}, writing a short first message to {founder or 'the founder'} "
-            f"at {company} about the {job_title} role.\n"
-            "80 to 100 words, plain text, first person, casual and direct, like a person typing it.\n"
-            f"Start with exactly 'Hi {founder or 'there'},'. Say one concrete thing you built that fits "
-            "this role, and one specific reason this company interests you, then ask for a short chat.\n"
+            f"You are {config.user.name}, pitching yourself to {founder or 'the founder'} "
+            f"at {company} for the {job_title} role. This is one of only five messages you can send "
+            "this week, so it must make the founder want to reply.\n"
+            "90 to 120 words, plain text, first person, confident and direct, like a founder-to-founder note.\n"
+            f"Start with exactly 'Hi {founder or 'there'},'. Then, in this order:\n"
+            "1. One line on the problem the job description says they are solving, in their words.\n"
+            "2. Your strongest proof you can solve it: the one thing you built or ran from the profile "
+            "that matches it most closely, with the stack they use.\n"
+            "3. What you would take off their plate in the first month, tied to that proof.\n"
+            "4. A clear ask: a 15-minute call this week.\n"
+            "No generic praise, no 'I am excited', no 'I came across', no list of skills.\n"
             "Use ONLY the profile and job description. Never invent employers, projects or numbers. "
             "Say 'I built' or 'I worked on'; say 'led' only if that profile line says led. Claim no results, "
             "revenue or impact the profile does not state. "
