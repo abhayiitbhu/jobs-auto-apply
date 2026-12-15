@@ -65,3 +65,30 @@ class CompanyLimitScopeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompanyCapTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "applied_jobs.json"
+        history = [{"source": "weekday", "company": "Acme", "status": "applied"} for _ in range(5)]
+        self.path.write_text(json.dumps({"applied": [], "history": history}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_company_is_open_until_cap(self):
+        self.assertEqual(load_applied_companies(self.path, source="weekday", cap=1), {"acme"})
+        self.assertEqual(load_applied_companies(self.path, source="weekday", cap=6), set())
+        self.assertEqual(load_applied_companies(self.path, source="weekday", cap=5), {"acme"})
+
+    @patch("jobs_auto_apply.job_selection.load_resume_facts", return_value=None)
+    @patch("jobs_auto_apply.job_selection.score_job", _score)
+    def test_best_new_keeps_up_to_cap_per_company(self, *_):
+        config = SimpleNamespace(
+            application=SimpleNamespace(one_job_per_company=True, company_max_per_platform=3),
+            applied_jobs_path=self.path,
+            base_dir=".",
+        )
+        jobs = [JobListing(job_id=f"j{i}", title="SDE", company="Zed", url="u", source="weekday") for i in range(5)]
+        self.assertEqual(len(best_new_per_company(config, jobs)), 3)

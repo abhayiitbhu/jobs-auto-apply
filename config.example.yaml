@@ -29,6 +29,12 @@ profile:
     - Microservices
     - System Design
     - Platform Engineering
+  # How much each skill says about fit (default 2): specialty high, skills nearly every ad names low.
+  skill_weights:
+    Spring Boot: 2.5
+    AWS: 0.5
+    Docker: 0.5
+    Kubernetes: 0.5
   target_roles:
     - Backend Engineer
     - Java Developer
@@ -87,7 +93,7 @@ compensation:                  # all in LPA (lakhs per annum); set your own figu
   current_esops_lpa: 0
   expected_ctc_lpa: 0          # answered when an Indian job posts no range
   # Jobs paid in another currency. Amounts are yearly, in full units (not lakhs).
-  fx_to_inr: {USD: 85, EUR: 92, GBP: 108, CAD: 62, SGD: 64, AUD: 56, AED: 23}   # rough rates, update now and then
+  fx_to_inr: {USD: 85, EUR: 92, GBP: 108, CAD: 62, SGD: 64, AUD: 56, AED: 23, JPY: 0.57}   # rough rates, update now and then
   remote_foreign:                # remote work for a company outside India (usually as a contractor)
     currency: USD
     floor: 40000                 # skip if the posted range tops out below this (hourly pay: x2000)
@@ -98,9 +104,16 @@ compensation:                  # all in LPA (lakhs per annum); set your own figu
   # work-visa minimum for 2027 (UK £41,700; DE Blue Card €53,100; NL €6,168/month;
   # SG EP rises with age). US, CA and AE have no single minimum: market-based guesses.
   abroad_floors: {US: 90000, GB: 41700, DE: 53100, NL: 74000, CA: 75000, SG: 100000, AE: 180000}
+  # Onsite abroad with no posted range: the country's median software engineer pay, scaled by
+  # expected_ctc_lpa against India's median (36 / 30.5 LPA = 1.18x). Never above the pay that
+  # buys the same lifestyle there (ppp), never below abroad_floors.
+  # Median yearly total pay, local currency: levels.fyi, December 2026. Update now and then.
+  market_pay: {IN: 3049084, US: 200000, GB: 95098, DE: 87036, NL: 99500, CA: 142735, SG: 116000, AE: 338000, JP: 8646149}
+  # Local currency that buys what $1 buys in the US: World Bank PA.NUS.PRVT.PP, 2025.
+  ppp: {IN: 19.84, US: 1, GB: 0.702, DE: 0.719, NL: 0.767, CA: 1.26, SG: 1.024, AE: 2.527, JP: 103.3}
   # Salary answers: a posted range is answered at its midpoint (never below the floor,
   # never above the range's top), in the currency the question asks for. Current pay is
-  # never told to foreign employers. India's floor is application.min_inr_salary_lpa.
+  # told for jobs in India only. India's floor is application.min_inr_salary_lpa.
 
 cover_letter:
   mode: dynamic          # dynamic | template
@@ -301,7 +314,7 @@ llm:
   # each, no verifier. Needs ANTHROPIC_* in .env. "" = off.
   pending_model: ""
   pending_min_confidence: 0.8   # last step (Claude): accept valid answers at or above this; below it the question stays pending
-  pending_batch_size: 6   # short-form pending questions per Claude call (1 = one call each); long text answers stay single
+  pending_batch_size: 20  # short-form pending questions per Claude call (1 = one call each); long text answers stay single
   temperature: 0.05
   max_tokens: 256
   keep_alive: "30m"        # keep model loaded between calls (avoids reload latency)
@@ -426,7 +439,7 @@ sites:
 # post) are listed in data/ats_manual.md.
 # ---------------------------------------------------------------------------
 ats:
-  sources: [hn, himalayas, remoteok]
+  sources: [hn, himalayas, remoteok, mygreenhouse]
   companies: []                 # extra boards: "greenhouse:gitlab", "lever:palantir", "ashby:ramp" or a board URL
   remote_only: false            # true = only postings marked remote
   keep_locations: []            # regexes; empty = any location
@@ -435,9 +448,20 @@ ats:
   max_new_probes: 60            # company names checked for a board per discovery (every 6 h)
   max_candidates: 300
   himalayas_pages: 10
+  # my.greenhouse.io keyword search (source mygreenhouse). Sign in there in Chrome once, then:
+  # python main.py import-chrome-cookies greenhouse
+  # Each query runs in greenhouse_countries (remote, hybrid and in person) and worldwide (remote only).
+  greenhouse_queries:
+    - backend engineer
+    - platform engineer
+  greenhouse_countries: ["India:IN"]   # "Name:ISO code"
+  greenhouse_pages: 5           # pages of 12 jobs per search
   expected_salary: ""           # fixed answer to every salary question; empty = from compensation (posted range, location)
   work_authorized_countries: [] # empty = address.country; work-permit/sponsorship questions are answered truthfully from it
   # Email-only HN "Who is hiring" posts get a short note + your resume from user.email (Gmail).
   hn_email: true
   hn_email_daily_limit: 10
+  claude_fit_check: true        # Claude checks must-haves, years and location before a form is filled (`claude` CLI login, not the proxy)
+  fit_check_model: opus
+  fit_check_batch_size: 20      # postings per call
   gmail_app_password: ""        # Google Account > Security > App passwords (or env GMAIL_APP_PASSWORD); empty = no emails

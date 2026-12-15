@@ -172,6 +172,99 @@ def _scrub_unearned_credentials(text: str, config: AppConfig) -> str:
     return out
 
 
+# Tools a hiring post names that the model may claim as the candidate's own.
+_TECH_VOCAB = (
+    "go",
+    "golang",
+    "rust",
+    "c++",
+    "c#",
+    ".net",
+    "ruby",
+    "rails",
+    "php",
+    "laravel",
+    "scala",
+    "kotlin",
+    "swift",
+    "elixir",
+    "erlang",
+    "haskell",
+    "clojure",
+    "typescript",
+    "react",
+    "next.js",
+    "vue",
+    "angular",
+    "svelte",
+    "graphql",
+    "terraform",
+    "ansible",
+    "snowflake",
+    "bigquery",
+    "databricks",
+    "spark",
+    "airflow",
+    "dbt",
+    "elasticsearch",
+    "cassandra",
+    "dynamodb",
+    "rabbitmq",
+    "gcp",
+    "azure",
+    "flink",
+    "pinecone",
+    "weaviate",
+    "milvus",
+    "qdrant",
+    "vllm",
+    "llama",
+    "mistral",
+    "cuda",
+    "jax",
+    "scikit-learn",
+    "pandas",
+    "numpy",
+    "webrtc",
+    "unity",
+    "flutter",
+    "react native",
+    "ios",
+    "android",
+    "solidity",
+    "grpc",
+    "temporal",
+)
+
+
+def _drop_unearned_tech(text: str, config: AppConfig) -> str:
+    """Remove sentences naming a tool that is absent from the candidate profile.
+
+    The post lists its own stack; the model sometimes writes it up as the candidate's
+    experience. Profile-grounded and independent of the model.
+    """
+    if not text:
+        return text
+    try:
+        profile = _build_application_context(config).lower()
+    except Exception:
+        return text
+
+    def known(term: str) -> bool:
+        return re.search(r"(?<![\w+#.])" + re.escape(term) + r"(?![\w+#])", profile) is not None
+
+    unknown = [t for t in _TECH_VOCAB if not known(t)]
+    if not unknown:
+        return text
+    bad = re.compile(r"(?<![\w+#.])(?:" + "|".join(re.escape(t) for t in unknown) + r")(?![\w+#])", re.I)
+    kept: list[str] = []
+    for para in text.split("\n"):
+        sentences = re.split(r"(?<=[.!?])\s+", para)
+        kept.append(" ".join(x for x in sentences if not bad.search(x)))
+    out = "\n".join(kept)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
 def _sanitize_cover_letter(text: str) -> str:
     """Force LLM cover-letter output into clean prose.
 
@@ -1464,7 +1557,7 @@ def generate_founder_note_llm(config: AppConfig, *, founder: str, job_title: str
             f"Start with exactly 'Hi {founder or 'there'},'. Then, in this order:\n"
             "1. One line on the problem the job description says they are solving, in their words.\n"
             "2. Your strongest proof you can solve it: the one thing you built or ran from the profile "
-            "that matches it most closely, with the stack they use.\n"
+            "that matches it most closely. Name only tools written in the profile, never the job description's own stack.\n"
             "3. What you would take off their plate in the first month, tied to that proof.\n"
             "4. A clear ask: a 15-minute call this week.\n"
             "No generic praise, no 'I am excited', no 'I came across', no list of skills.\n"
@@ -1480,7 +1573,8 @@ def generate_founder_note_llm(config: AppConfig, *, founder: str, job_title: str
     except Exception as exc:
         logger.warning("Founder note LLM failed: %s", exc)
         return None
-    return polish(model, config, humanize(str(reply.content or "").strip()), company=company) or None
+    text = polish(model, config, humanize(str(reply.content or "").strip()), company=company)
+    return _drop_unearned_tech(text, config) or None
 
 
 def generate_hn_email_llm(config: AppConfig, *, company: str, role: str, post: str) -> str | None:
@@ -1492,16 +1586,19 @@ def generate_hn_email_llm(config: AppConfig, *, company: str, role: str, post: s
         content=(
             f"You are {config.user.name}, emailing {company} to apply for {role or 'a role'} after reading "
             "their post in the Hacker News 'Who is hiring' thread. Your resume is attached.\n"
+            "If the role is not software, AI or data engineering work the profile fits (for example sales, "
+            "marketing, support or design), reply with exactly the word SKIP and nothing else.\n"
             "100 to 150 words, plain text, first person. Start with 'Hi,' or 'Hi <name>,' when the post "
             "names who to write to. Then, in this order:\n"
             "1. Which role you are applying for and that you saw it on HN, in one line.\n"
-            "2. The one or two things from the profile that match what the post asks for most closely, "
-            "with the stack they use.\n"
+            "2. The one or two things from the profile that match what the post asks for most closely. "
+            "Name only tools, languages and skills written in the profile. The post's own stack is NOT "
+            "yours: if the post wants a tool the profile does not list, do not mention it.\n"
             "3. A short line that you can start right away and are happy to talk this week.\n"
             "Answer anything the post explicitly asks applicants to include (location, timezone, a "
             "link) when the profile has it; leave out what it does not.\n"
-            "Use ONLY the profile and the post. Never invent employers, projects or numbers. Say 'I built' "
-            "or 'I worked on'; say 'led' only if that profile line says led. "
+            "Use ONLY the profile and the post. Never invent employers, projects, skills or numbers. Say 'I built' "
+            "or 'I worked on'; never say 'led'. Name an employer only for work the profile lists under it. "
             "No subject line, no bullet points, no bold, no salary, no sign-off or signature (it is added "
             f"after your text).\n{HUMAN_VOICE}\n\n=== PROFILE ===\n{_build_application_context(config)}"
         )
@@ -1511,7 +1608,11 @@ def generate_hn_email_llm(config: AppConfig, *, company: str, role: str, post: s
     except Exception as exc:
         logger.warning("HN email LLM failed: %s", exc)
         return None
-    return polish(model, config, humanize(str(reply.content or "").strip()), company=company) or None
+    raw_text = str(reply.content or "").strip()
+    if raw_text.upper().startswith("SKIP"):
+        return "SKIP"
+    text = polish(model, config, humanize(raw_text), company=company)
+    return _drop_unearned_tech(text, config) or None
 
 
 def generate_cover_letter_llm(

@@ -20,7 +20,7 @@ from .answers.fields import (
     infer_field_for_question,
     infer_field_input_type,
 )
-from .answers.guard import usable_saved_answer
+from .answers.guard import RULE_SOURCES, is_fact_question, usable_saved_answer
 from .answers.labels import is_why_company_question
 from .answers.memory_store import sanitize_user_answer
 from .answers.validation import answer_usable
@@ -189,8 +189,13 @@ def _save_pending_group_answers(
     *,
     company: str = "",
     job_title: str = "",
+    source: str = "manual",
 ) -> list[str]:
-    """Save one user answer to every variant in the group; returns stored values."""
+    """Save one answer to every variant in the group; returns stored values.
+
+    ``source`` says who gave it. Only what the user typed is "manual": that label is trusted
+    for good, so a model's answer must never carry it.
+    """
     stored_values: list[str] = []
     pending_data = _load(base_dir, config)
     pending_questions = pending_data.get("questions", {})
@@ -221,7 +226,7 @@ def _save_pending_group_answers(
             job_title=job_title,
             canonical=stored,
             reviewed=True,
-            source="manual",
+            source=source,
         )
         if saved:
             stored_values.append(canonical)
@@ -780,6 +785,15 @@ def _claude_config(config: AppConfig) -> AppConfig:
     return claude
 
 
+def _model_guessed_fact(question: str, source: str) -> bool:
+    """True when the small local model, not a rule or the facts file, answered a factual question.
+
+    The live form step refuses these answers and queues the question. Taking the same guess here
+    would let it through the back door and save it for every later form.
+    """
+    return is_fact_question(question) and source not in RULE_SOURCES
+
+
 def _claude_already_tried(base_dir: Path, config: AppConfig, question: str) -> bool:
     entry = _load(base_dir, config).get("questions", {}).get(question_key(question))
     return isinstance(entry, dict) and bool(entry.get("claude_tried"))
@@ -940,7 +954,7 @@ def answer_pending_groups_interactive(
             company = str((group.jobs[0] if group.jobs else {}).get("company", ""))
             pre = draft_answer_for_field(config, question=q, field=fld, company=company)
             draft_cache[q] = pre
-            if not pre.fill:
+            if not pre.fill or _model_guessed_fact(q, pre.source):
                 misses.append((q, fld))
         claude_batch = _claude_pending_answers_batch(base_dir, config, misses)
         if claude_batch:
@@ -974,6 +988,8 @@ def answer_pending_groups_interactive(
             draft = draft_result.fill
             stored_canonical = draft_result.canonical or ""
             draft_source = draft_result.source
+            if draft and auto_pending and _model_guessed_fact(primary, draft_source):
+                draft, stored_canonical, draft_source = None, "", ""
             if not draft and auto_pending and config.llm.pending_model:
                 draft = claude_batch.get(primary) or _claude_pending_answer(base_dir, config, primary, field)
                 draft_source = "claude" if draft else draft_source
@@ -1026,6 +1042,10 @@ def answer_pending_groups_interactive(
                 click.echo(f"  Skipped (no answer): {primary[:60]}")
             continue
 
+        # "config" answers are never stored, which would leave the question pending: call them RAG.
+        answer_source = (
+            (draft_source if draft_source not in ("", "config") else "RAG") if auto_pending and draft else "manual"
+        )
         aliases = group.variants[1:] if len(group.variants) > 1 else None
         saved = False
         canonical = new_answer.strip()
@@ -1037,6 +1057,7 @@ def answer_pending_groups_interactive(
                 config,
                 company=company,
                 job_title=job_title,
+                source=answer_source,
             )
             saved = bool(stored_values)
             canonical = stored_values[0] if stored_values else canonical

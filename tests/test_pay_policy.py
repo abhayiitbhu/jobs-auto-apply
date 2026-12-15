@@ -149,7 +149,23 @@ class ExpectedPayAnswerTest(unittest.TestCase):
         got = ats_salary_answer(self.config, _job("£50,000 - £70,000", location="London, UK"), "Expected salary")
         self.assertEqual(got, "GBP 60,000 per year, negotiable")
 
-    def test_abroad_without_range_answers_country_floor(self):
+    def test_abroad_without_range_answers_scaled_market_pay(self):
+        for location, want in {
+            "San Francisco, CA": "USD 181,000",  # capped: 1.18x the US median is above same-lifestyle pay
+            "London, UK": "GBP 112,000",
+            "Berlin": "EUR 103,000",
+            "Tokyo, Japan": "JPY 10,208,000",
+        }.items():
+            got = ats_salary_answer(self.config, _job(location=location), "Expected salary")
+            self.assertEqual(got, f"{want} per year, negotiable")
+
+    def test_abroad_expected_pay_never_below_country_floor(self):
+        self.config.compensation.expected_ctc_lpa = 10
+        got = ats_salary_answer(self.config, _job(location="London, UK"), "Expected salary")
+        self.assertEqual(got, "GBP 41,700 per year, negotiable")
+
+    def test_abroad_without_expected_ctc_answers_country_floor(self):
+        self.config.compensation.expected_ctc_lpa = 0
         got = ats_salary_answer(self.config, _job(location="London, UK"), "Expected salary")
         self.assertEqual(got, "GBP 41,700 per year, negotiable")
 

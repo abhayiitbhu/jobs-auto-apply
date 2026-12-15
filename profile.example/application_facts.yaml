@@ -74,3 +74,8 @@ skill_years:
   dotnet: 0
   php: 0
   salesforce: 0
+
+# Who you work for now; blank = the first job in resume_facts.yaml.
+current_company: ""
+# true = sign an application form's NDA in your name (typed name, "I agree").
+sign_ndas: false

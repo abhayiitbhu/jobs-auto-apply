@@ -22,6 +22,7 @@ from ..utils import JobListing, job_key, save_applied_job, should_skip_company
 from .boards import SOURCE, fetch_board
 from .discover import discover, save_store, title_wanted
 from .forms import apply_ashby, apply_greenhouse, apply_lever
+from .greenhouse_search import search_jobs
 from .hn_email import send_hn_emails
 from .http import FetchError
 from .manual import load_manual
@@ -43,7 +44,22 @@ def location_ok(config: AppConfig, job: JobListing) -> bool:
     keep = compile_patterns(settings.keep_locations, "ats.keep_locations")
     if keep and not any(p.search(location) for p in keep):
         return False
-    return True
+    return not _needs_other_country(config, location)
+
+
+def _needs_other_country(config: AppConfig, location: str) -> bool:
+    """True when the location names a country you are not authorized to work in ("Melbourne,
+    Australia", "Remote (U.S.)"). A bare "Remote" or "Worldwide" names none and stays."""
+    from .answers import _countries_in
+
+    named = _countries_in(location)
+    if not named:
+        return False
+    authorized = config.ats.work_authorized_countries or [
+        getattr(getattr(config, "address", None), "country", "") or "India"
+    ]
+    mine = {c for name in authorized for c in _countries_in(name)}
+    return not named & mine
 
 
 def recent_enough(config: AppConfig, job: JobListing, now: datetime) -> bool:
@@ -111,6 +127,8 @@ def _read_boards(store: dict[str, Any]) -> list[JobListing]:
 def collect_sync(config: AppConfig) -> list[JobListing]:
     store = discover(config)
     jobs = _read_boards(store)
+    known = {job.job_id for job in jobs}
+    jobs += [job for job in search_jobs(config, store) if job.job_id not in known]
     save_store(config.base_dir, store)
     try:
         send_hn_emails(config)
@@ -140,10 +158,12 @@ def choose_jobs(config: AppConfig, jobs: list[JobListing], score=None) -> list[J
     """Best resume match first, one per company, as many as today's cap still allows (plus spares).
 
     The cap is spent on the strongest fits rather than on whatever was posted last. Jobs under
-    ``application.min_jd_score`` or ruled out by the JD (salary, no sponsorship) are dropped.
+    ``application.min_jd_score`` or ruled out by the JD (salary, no sponsorship, country)
+    or by Claude's fit check are dropped.
     """
+    from ..fit_check import FitCheckUnavailable, batch_size, check_fit
     from ..jd_match import jd_skip_reason, resume_jd_score
-    from ..job_selection import load_applied_companies
+    from ..job_selection import company_cap, load_applied_companies, load_applied_company_counts
     from ..pacing import applied_today
     from ..salary import salary_skip_reason
     from ..utils import company_key
@@ -155,7 +175,8 @@ def choose_jobs(config: AppConfig, jobs: list[JobListing], score=None) -> list[J
         return []
     score = score or (lambda jd: resume_jd_score(config, jd))
     minimum = config.application.min_jd_score
-    applied = load_applied_companies(config.applied_jobs_path, source=SOURCE)
+    cap_per_company = company_cap(config)
+    applied = load_applied_companies(config.applied_jobs_path, source=SOURCE, cap=cap_per_company)
     scored: list[tuple[float, JobListing]] = []
     for job in unknown_only(config, jobs):
         if company_key(job.company) in applied:
@@ -175,26 +196,48 @@ def choose_jobs(config: AppConfig, jobs: list[JobListing], score=None) -> list[J
     ranked = sorted(scored, key=lambda pair: pair[0], reverse=True)
 
     chosen: list[JobListing] = []
-    taken: set[str] = set()
-    for value, job in ranked:
-        if len(chosen) >= left * 2:  # spares: a pick can still fail on its own form
+    taken: dict[str, int] = dict(load_applied_company_counts(config.applied_jobs_path, source=SOURCE))
+    waiting = iter(ranked)
+    while len(chosen) < left * 2:  # spares: a pick can still fail on its own form
+        batch: list[tuple[float, JobListing]] = []
+        for value, job in waiting:
+            if taken.get(company_key(job.company), 0) >= cap_per_company:
+                continue
+            reason = salary_skip_reason(config, meta=job.meta, jd=job.description) or jd_skip_reason(
+                config,
+                job.title,
+                job.description,
+                meta=job.meta,
+            )
+            if reason:
+                remember(config, job, reason)
+                logger.info("Skipping ATS job: %s @ %s — %s", job.title, job.company, reason)
+                continue
+            batch.append((value, job))
+            if len(batch) >= batch_size(config):
+                break
+        if not batch:
             break
-        key = company_key(job.company)
-        if key in taken:
-            continue
-        reason = salary_skip_reason(config, meta=job.meta, jd=job.description) or jd_skip_reason(
-            config,
-            job.title,
-            job.description,
-            meta=job.meta,
-        )
-        if reason:
-            remember(config, job, reason)
-            logger.info("Skipping ATS job: %s @ %s — %s", job.title, job.company, reason)
-            continue
-        job.meta["jd_score"] = round(value, 3) if value != float("-inf") else None
-        chosen.append(job)
-        taken.add(key)
+        try:
+            verdicts = check_fit(config, [job for _, job in batch])
+        except FitCheckUnavailable as exc:
+            logger.warning("Claude fit check unavailable, holding the remaining ATS jobs for the next run: %s", exc)
+            break
+        for value, job in batch:
+            if job.job_id not in verdicts:  # not remembered: checked again on the next run
+                logger.warning("Claude fit check gave no verdict, holding %s @ %s", job.title, job.company)
+                continue
+            reason = verdicts[job.job_id]
+            if reason:
+                remember(config, job, reason)
+                logger.info("Skipping ATS job: %s @ %s — %s", job.title, job.company, reason)
+                continue
+            key = company_key(job.company)
+            if len(chosen) >= left * 2 or taken.get(key, 0) >= cap_per_company:
+                continue
+            job.meta["jd_score"] = round(value, 3) if value != float("-inf") else None
+            chosen.append(job)
+            taken[key] = taken.get(key, 0) + 1
     logger.info(
         "ATS: %d of %d listings score %.2f+ (%d companies); %d apply(s) left today; best: %s",
         len(ranked),

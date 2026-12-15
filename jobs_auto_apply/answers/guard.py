@@ -136,7 +136,7 @@ _TOPIC = (
 )
 _FACT = re.compile(
     r"how many years|\bexperience\b|hands[\s-]?on|proficien|worked (?:with|on)\b|familiar with|"
-    r"relocat|residing|currently (?:located|living|based)|current location|which .{0,20}(?:locations?|city|cities)",
+    r"relocat|residing|currently (?:located|living|based|working|employed)|current location|which .{0,20}(?:locations?|city|cities)",
     re.I,
 )
 

@@ -40,6 +40,18 @@ def _default_fx_to_inr() -> dict[str, float]:
     return dict(DEFAULT_FX_TO_INR)
 
 
+def _default_ppp() -> dict[str, float]:
+    from .salary import DEFAULT_PPP
+
+    return dict(DEFAULT_PPP)
+
+
+def _default_market_pay() -> dict[str, float]:
+    from .salary import DEFAULT_MARKET_PAY
+
+    return dict(DEFAULT_MARKET_PAY)
+
+
 def _default_abroad_floors() -> dict[str, float]:
     from .salary import DEFAULT_ABROAD_FLOORS
 
@@ -53,9 +65,14 @@ class CompensationConfig(JsonSchemaMixin):
     current_variable_lpa: float = 0.0
     current_esops_lpa: float = 0.0
     # Answer to expected-CTC questions on Indian jobs that post no range. A posted range is
-    # answered at its midpoint instead (never below application.min_inr_salary_lpa).
+    # answered at its midpoint instead (never below application.min_inr_salary_lpa). Onsite jobs
+    # abroad that post no range are answered from market_pay, capped by ppp.
     expected_ctc_lpa: float = 0.0
     fx_to_inr: dict[str, float] = field(default_factory=_default_fx_to_inr)
+    # Median yearly software engineer pay per country (ISO code), in its own currency.
+    market_pay: dict[str, float] = field(default_factory=_default_market_pay)
+    # Local currency per country (ISO code) that buys what 1 US dollar buys in the US.
+    ppp: dict[str, float] = field(default_factory=_default_ppp)
     remote_foreign: RemoteForeignPayConfig = field(default_factory=RemoteForeignPayConfig)
     # Yearly floor per country (ISO code) in its own currency, for onsite jobs abroad.
     abroad_floors: dict[str, float] = field(default_factory=_default_abroad_floors)
@@ -66,6 +83,9 @@ class ProfileConfig(JsonSchemaMixin):
     headline: str = ""
     years_experience: float = 0
     core_skills: list[str] = field(default_factory=list)
+    # How much each core skill says about fit in the JD score (default 2). Give your specialty
+    # more and skills that nearly every job ad names less, e.g. {RAG: 3, Docker: 0.5}.
+    skill_weights: dict[str, float] = field(default_factory=dict)
     target_roles: list[str] = field(default_factory=list)
     locations: list[str] = field(default_factory=list)
     skip_companies: list[str] = field(default_factory=list)
@@ -209,7 +229,7 @@ class SiteFiltersConfig(JsonSchemaMixin):
 class AtsConfig(JsonSchemaMixin):
     """Company ATS boards (Greenhouse, Lever, Ashby) found through HN, Himalayas and RemoteOK."""
 
-    # Where to find companies: hn (Who is hiring), himalayas, remoteok.
+    # Where to find jobs: hn (Who is hiring), himalayas, remoteok, mygreenhouse (keyword search, needs a login).
     sources: list[str] = field(default_factory=lambda: ["hn", "himalayas", "remoteok"])
     # Seed companies: "greenhouse:gitlab", "lever:palantir", "ashby:ramp", or a job/board URL.
     companies: list[str] = field(default_factory=list)
@@ -220,6 +240,11 @@ class AtsConfig(JsonSchemaMixin):
     max_new_probes: int = 60  # company names checked for an ATS board per run
     max_candidates: int = 300  # newest matching postings passed on to scoring per run
     himalayas_pages: int = 10  # pages of 20 jobs read from the Himalayas feed per run
+    # my.greenhouse.io search (source "mygreenhouse"): each query runs in greenhouse_countries with
+    # every work type (remote, hybrid, in person), and worldwide for remote jobs.
+    greenhouse_queries: list[str] = field(default_factory=lambda: ["ai engineer", "backend engineer"])
+    greenhouse_countries: list[str] = field(default_factory=lambda: ["India:IN"])  # "Name:ISO code"
+    greenhouse_pages: int = 5  # pages of 12 jobs read per search
     # Answer to salary questions on these forms (they are usually in USD/EUR, not lakhs),
     # e.g. "USD 70,000 per year, flexible". Empty = never auto-answer them.
     expected_salary: str = ""
@@ -230,6 +255,12 @@ class AtsConfig(JsonSchemaMixin):
     # user.email (Gmail). Needs a Gmail app password here or in GMAIL_APP_PASSWORD.
     hn_email: bool = True
     hn_email_daily_limit: int = 10
+    # Claude checks must-have skills, years and location before a form is filled, through the
+    # `claude` command line tool and its login (not ANTHROPIC_* from .env). When it cannot be
+    # reached the jobs wait for the next run.
+    claude_fit_check: bool = True
+    fit_check_model: str = "opus"  # model name or alias the installed `claude` supports
+    fit_check_batch_size: int = 20  # postings per call
     gmail_app_password: str = ""
 
 
@@ -341,6 +372,7 @@ class ApplicationConfig(JsonSchemaMixin):
     confirm_new_answers: bool = True
     rag_answer_questions: bool = True
     one_job_per_company: bool = True
+    company_max_per_platform: int = 1  # applies to one company on one platform, when one_job_per_company is on
     # Per-company budget shared by all platforms (see company_budget.py): one apply per role,
     # ceil(sqrt(openings seen)) applies per company in the window, spread over days.
     company_window_days: int = 30
@@ -731,10 +763,16 @@ def _ats_config(data: dict[str, Any]) -> AtsConfig:
         max_new_probes=int(data.get("max_new_probes", default.max_new_probes)),
         max_candidates=int(data.get("max_candidates", default.max_candidates)),
         himalayas_pages=int(data.get("himalayas_pages", default.himalayas_pages)),
+        greenhouse_queries=strings("greenhouse_queries", default.greenhouse_queries),
+        greenhouse_countries=strings("greenhouse_countries", default.greenhouse_countries),
+        greenhouse_pages=max(1, int(data.get("greenhouse_pages", default.greenhouse_pages))),
         expected_salary=str(data.get("expected_salary") or ""),
         work_authorized_countries=strings("work_authorized_countries", []),
         hn_email=bool(data.get("hn_email", default.hn_email)),
         hn_email_daily_limit=int(data.get("hn_email_daily_limit", default.hn_email_daily_limit)),
+        claude_fit_check=bool(data.get("claude_fit_check", default.claude_fit_check)),
+        fit_check_model=str(data.get("fit_check_model") or default.fit_check_model),
+        fit_check_batch_size=max(1, int(data.get("fit_check_batch_size", default.fit_check_batch_size))),
         gmail_app_password=str(data.get("gmail_app_password") or "").replace(" ", "").strip(),
     )
 
@@ -777,6 +815,7 @@ def _profile_config(data: dict[str, Any]) -> ProfileConfig:
         headline=str(data.get("headline", "")),
         years_experience=_years(data.get("years_experience", 0)),
         core_skills=list(data.get("core_skills", [])),
+        skill_weights={str(k): float(v) for k, v in (data.get("skill_weights") or {}).items()},
         target_roles=list(data.get("target_roles", [])),
         locations=list(data.get("locations", [])),
         skip_companies=list(data.get("skip_companies", [])),
@@ -801,6 +840,11 @@ def _compensation_config(data: dict[str, Any]) -> CompensationConfig:
             **_default_fx_to_inr(),
             **{str(k).upper(): float(v) for k, v in (data.get("fx_to_inr") or {}).items()},
         },
+        market_pay={
+            **_default_market_pay(),
+            **{str(k).upper(): float(v) for k, v in (data.get("market_pay") or {}).items()},
+        },
+        ppp={**_default_ppp(), **{str(k).upper(): float(v) for k, v in (data.get("ppp") or {}).items()}},
         remote_foreign=_remote_foreign_config(data.get("remote_foreign") or {}),
         abroad_floors=(
             {str(k).upper(): float(v) for k, v in data["abroad_floors"].items()}
@@ -856,7 +900,7 @@ def _llm_config(data: dict[str, Any]) -> LLMConfig:
         verifier_enabled=bool(data.get("verifier_enabled", True)),
         pending_model=str(data.get("pending_model", "")),
         pending_min_confidence=float(data.get("pending_min_confidence", 0.8)),
-        pending_batch_size=max(1, int(data.get("pending_batch_size", 6))),
+        pending_batch_size=max(1, int(data.get("pending_batch_size", 20))),
         temperature=float(data.get("temperature", 0.05)),
         max_tokens=int(data.get("max_tokens", 256)),
         keep_alive=str(data.get("keep_alive", "30m")),
@@ -1048,6 +1092,7 @@ def load_config(path: Path) -> AppConfig:
             confirm_new_answers=bool(application.get("confirm_new_answers", True)),
             rag_answer_questions=bool(application.get("rag_answer_questions", True)),
             one_job_per_company=bool(application.get("one_job_per_company", True)),
+            company_max_per_platform=max(1, int(application.get("company_max_per_platform", 1))),
             company_window_days=max(1, int(application.get("company_window_days", 30))),
             company_max_per_window=int(application.get("company_max_per_window", 10)),
             company_max_per_day=max(1, int(application.get("company_max_per_day", 2))),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 import click
@@ -9,7 +10,7 @@ import click
 from ..config import AppConfig
 from ..pay_policy import indian_ctc_answer
 from .chips import is_chip_range_label
-from .config_answers import authoritative_config_answer
+from .config_answers import authoritative_config_answer, location_answer, notice_period_config_answer
 from .draft import DraftResult, draft_answers_for_fields
 from .experience import is_new_experience_question
 from .fields import enrich_field_for_llm, is_free_text_field
@@ -41,6 +42,12 @@ from .persist_policy import (
 from .validation import answer_acceptable_for_field, is_placeholder_answer, option_misfit
 
 logger = logging.getLogger("job_apply")
+
+_CURRENT_PLACE = re.compile(
+    r"^(?!.*(willing|relocat|prefer|native|hometown)).*\b(current (location|city)|currently (located|living|residing|based))\b",
+    re.I | re.S,
+)
+_YES_NO_START = re.compile(r"\s*(are|is|do|does|did|have|has|can|could|will|would)\b", re.I)
 
 
 def _fill_from_draft(
@@ -221,6 +228,18 @@ async def resolve_question_answers(
                 answers[label] = fill_value
                 sources[label] = "rule:job_pay"
                 logger.info("Pay answer %s from the job's posted range for: %s", fill_value, label[:60])
+                continue
+        # Before saved answers: "within December 15th", saved once, is wrong a week later.
+        # "Residing or willing to relocate to: Bengaluru" is likewise no answer to "Current location".
+        fact = None if _YES_NO_START.match(label) else notice_period_config_answer(config, label)
+        if not fact and _CURRENT_PLACE.search(label) and not _YES_NO_START.match(label):
+            fact = location_answer(config, label)
+        if fact:
+            fill_value = resolve_fill_answer(fact, field, config) or fact
+            if answer_acceptable_for_field(label, fill_value, field) and not option_misfit(fill_value, field):
+                answers[label] = fill_value
+                sources[label] = "config"
+                logger.info("Using application facts for: %s", label[:60])
                 continue
         saved = get_saved_answer(
             config.base_dir,

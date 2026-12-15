@@ -20,7 +20,13 @@ from jobs_auto_apply.ats.answers import (
     work_auth_answer,
 )
 from jobs_auto_apply.ats.boards import ashby_jobs, greenhouse_jobs, html_to_text, lever_jobs
-from jobs_auto_apply.ats.forms import greenhouse_demographics, greenhouse_fields, lever_fields, pick_option_index
+from jobs_auto_apply.ats.forms import (
+    _pick_checkbox,
+    greenhouse_demographics,
+    greenhouse_fields,
+    lever_fields,
+    pick_option_index,
+)
 from jobs_auto_apply.ats.links import (
     AtsRef,
     find_ats_refs,
@@ -506,6 +512,12 @@ class PickOptionTest(unittest.TestCase):
         self.assertEqual(pick_option_index("India", texts), 1)
         self.assertEqual(pick_option_index("No", ["yes", "no"]), 1)
         self.assertEqual(pick_option_index("Baraut", ["baraut, uttar pradesh, india"]), 0)
+        self.assertIsNone(pick_option_index("Maybe", ["yes", "no"]))
+        # "How did you hear about us": any near channel beats a blank required field.
+        hear = "How did you hear about Twilio?"
+        self.assertEqual(pick_option_index("Careers Website", ["linkedin", "twilio careers site", "other"], hear), 1)
+        self.assertEqual(pick_option_index("Careers Website", ["linkedin", "other"], hear), 0)
+        self.assertIsNone(pick_option_index("Careers Website", ["linkedin", "other"], "Are you over 18?"))
 
 
 class DiscoverTest(unittest.TestCase):
@@ -728,6 +740,23 @@ class RobustnessTest(unittest.TestCase):
         job = SimpleNamespace(meta={"location": "Remote, India", "remote": True})
         self.assertTrue(location_ok(config, job))
 
+    def test_location_needs_a_country_you_can_work_in(self):
+        from jobs_auto_apply.ats.platform import location_ok
+
+        config = _config()
+        config.address = SimpleNamespace(city="Pune", country="India")
+        for place, want in [
+            ("Melbourne, Australia", False),
+            ("Remote (U.S.)", False),
+            ("Remote (EU)", False),
+            ("Remote", True),
+            ("Worldwide", True),
+            ("Bengaluru, India", True),
+            ("India or United States", True),
+        ]:
+            job = SimpleNamespace(meta={"location": place, "remote": True})
+            self.assertEqual(location_ok(config, job), want, place)
+
     def test_required_demographic_is_declined_never_guessed(self):
         import asyncio
 
@@ -768,3 +797,48 @@ class RobustnessTest(unittest.TestCase):
     def test_ashby_without_description_is_empty_not_none(self):
         [job] = ashby_jobs({"jobs": [{"id": "1", "title": "SDE"}]}, "acme")
         self.assertEqual(job.description, "")
+
+
+class GreenhouseCheckboxTest(unittest.TestCase):
+    """Greenhouse consent and multi-select questions are native checkboxes, not searchable dropdowns."""
+
+    PAGE = """
+    <form>
+      <label><input type="checkbox" name="question_1[]" value="1">Acknowledge</label>
+      <label><input type="checkbox" name="question_2[]" value="a">Careers Website</label>
+      <label><input type="checkbox" name="question_2[]" value="b">LinkedIn</label>
+      <label><input type="checkbox" name="question_3[]" value="x">Accept</label>
+    </form>
+    """
+
+    def _run(self, name: str, answer: str) -> tuple[bool, list[bool]]:
+        import asyncio
+
+        from playwright.async_api import async_playwright
+
+        async def go():
+            async with async_playwright() as pw:
+                browser = await pw.chromium.launch(headless=True)
+                page = await browser.new_page()
+                await page.set_content(self.PAGE)
+                ok = await _pick_checkbox(page, name, answer)
+                states = await page.locator(f'input[name="{name}"]').evaluate_all("els => els.map(e => e.checked)")
+                await browser.close()
+                return ok, states
+
+        return asyncio.run(go())
+
+    def test_consent_sentence_ticks_the_single_box(self):
+        ok, states = self._run("question_1[]", 'By clicking the "Acknowledge" button, you accept the terms')
+        self.assertTrue(ok)
+        self.assertEqual(states, [True])
+
+    def test_exact_option_label_is_ticked_not_others(self):
+        ok, states = self._run("question_2[]", "LinkedIn")
+        self.assertTrue(ok)
+        self.assertEqual(states, [False, True])
+
+    def test_unmatched_answer_with_several_boxes_ticks_nothing(self):
+        ok, states = self._run("question_2[]", "Billboard")
+        self.assertFalse(ok)
+        self.assertEqual(states, [False, False])

@@ -780,7 +780,7 @@ async def _apply_reviewed_cmd(config_path: Path, platform: str, verbose: bool) -
 
 
 async def _apply_reviewed(config: AppConfig, platform: str) -> None:
-    from .job_selection import company_limit_applies, load_applied_companies, pick_best_per_company
+    from .job_selection import company_cap, company_limit_applies, load_applied_companies, pick_best_per_company
 
     applied_ids = load_applied_jobs(config.applied_jobs_path, base_dir=config.base_dir)
     total = 0
@@ -789,7 +789,11 @@ async def _apply_reviewed(config: AppConfig, platform: str) -> None:
     for name in _enabled_platforms(config, platform):
         items = approved_items(config.base_dir, name, review_dir)
         one_per_company = company_limit_applies(config, name)
-        applied_companies = load_applied_companies(config.applied_jobs_path, source=name) if one_per_company else set()
+        applied_companies = (
+            load_applied_companies(config.applied_jobs_path, source=name, cap=company_cap(config))
+            if one_per_company
+            else set()
+        )
         pending = [
             item.to_job_listing()
             for item in items
@@ -1553,21 +1557,25 @@ def export_cookies_help(platform: str) -> None:
 
 
 @main.command("import-chrome-cookies")
-@click.argument("platform", type=click.Choice(SITE_KEYS))
+@click.argument("platform", type=click.Choice((*SITE_KEYS, "greenhouse")))
 @click.option(
     "--config", "config_path", type=click.Path(exists=True, dir_okay=False, path_type=Path), default="config.yaml"
 )
 @click.option("--profile", default="", help="Chrome profile folder (default: browser.chrome_profile_name).")
 def import_chrome_cookies_cmd(platform: str, config_path: Path, profile: str) -> None:
     """Copy a site's login cookies from Chrome into the app's saved session (macOS asks for Keychain access)."""
+    from .ats.greenhouse_search import COOKIE_DOMAIN, SESSION_NAME
     from .chrome_cookies import read_chrome_cookies, save_into_session
     from .sites.registry import SITES
 
     config = load_config(config_path)
     if profile:
         config.browser.chrome_profile_name = profile
-    spec = SITES[platform]
-    domain = (spec.cookie_domain or urlparse(spec.origin).netloc).lstrip(".")
+    if platform == SESSION_NAME:  # my.greenhouse.io job search, part of the ats platform
+        domain = COOKIE_DOMAIN
+    else:
+        spec = SITES[platform]
+        domain = (spec.cookie_domain or urlparse(spec.origin).netloc).lstrip(".")
     profile_dir = resolve_chrome_profile_dir(config)
     cookies = read_chrome_cookies(profile_dir, domain)
     if not cookies:

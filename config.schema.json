@@ -106,10 +106,21 @@
         "max_new_probes": 60,
         "max_candidates": 300,
         "himalayas_pages": 10,
+        "greenhouse_queries": [
+          "ai engineer",
+          "backend engineer"
+        ],
+        "greenhouse_countries": [
+          "India:IN"
+        ],
+        "greenhouse_pages": 5,
         "expected_salary": "",
         "work_authorized_countries": [],
         "hn_email": true,
         "hn_email_daily_limit": 10,
+        "claude_fit_check": true,
+        "fit_check_model": "opus",
+        "fit_check_batch_size": 20,
         "gmail_app_password": ""
       }
     }
@@ -203,6 +214,13 @@
           },
           "default": []
         },
+        "skill_weights": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "default": {}
+        },
         "target_roles": {
           "type": "array",
           "items": {
@@ -274,7 +292,7 @@
           "default": []
         }
       },
-      "description": "ProfileConfig(headline: 'str' = '', years_experience: 'int' = 0, core_skills: 'list[str]' = <factory>, target_roles: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, skip_companies: 'list[str]' = <factory>, skip_role_keywords: 'list[str]' = <factory>, keep_role_keywords: 'list[str]' = <factory>, skip_role_patterns: 'list[str]' = <factory>, require_role_keywords: 'list[str]' = <factory>, skip_no_experience_skills: 'list[str]' = <factory>, block_role_keywords: 'list[str]' = <factory>, block_role_patterns: 'list[str]' = <factory>)"
+      "description": "ProfileConfig(headline: 'str' = '', years_experience: 'float' = 0, core_skills: 'list[str]' = <factory>, skill_weights: 'dict[str, float]' = <factory>, target_roles: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, skip_companies: 'list[str]' = <factory>, skip_role_keywords: 'list[str]' = <factory>, keep_role_keywords: 'list[str]' = <factory>, skip_role_patterns: 'list[str]' = <factory>, require_role_keywords: 'list[str]' = <factory>, skip_no_experience_skills: 'list[str]' = <factory>, block_role_keywords: 'list[str]' = <factory>, block_role_patterns: 'list[str]' = <factory>)"
     },
     "CompensationConfig": {
       "type": "object",
@@ -312,7 +330,42 @@
             "SGD": 64,
             "AUD": 56,
             "AED": 23,
+            "JPY": 0.57,
             "INR": 1
+          }
+        },
+        "market_pay": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "default": {
+            "IN": 3049084,
+            "US": 200000,
+            "GB": 95098,
+            "DE": 87036,
+            "NL": 99500,
+            "CA": 142735,
+            "SG": 116000,
+            "AE": 338000,
+            "JP": 8646149
+          }
+        },
+        "ppp": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "default": {
+            "IN": 19.84,
+            "US": 1,
+            "GB": 0.702,
+            "DE": 0.719,
+            "NL": 0.767,
+            "CA": 1.26,
+            "SG": 1.024,
+            "AE": 2.527,
+            "JP": 103.3
           }
         },
         "remote_foreign": {
@@ -341,7 +394,7 @@
           }
         }
       },
-      "description": "CompensationConfig(current_ctc_lpa: 'float' = 0.0, current_fixed_lpa: 'float' = 0.0, current_variable_lpa: 'float' = 0.0, current_esops_lpa: 'float' = 0.0, expected_ctc_lpa: 'float' = 0.0, fx_to_inr: 'dict[str, float]' = <factory>, remote_foreign: 'RemoteForeignPayConfig' = <factory>, abroad_floors: 'dict[str, float]' = <factory>)"
+      "description": "CompensationConfig(current_ctc_lpa: 'float' = 0.0, current_fixed_lpa: 'float' = 0.0, current_variable_lpa: 'float' = 0.0, current_esops_lpa: 'float' = 0.0, expected_ctc_lpa: 'float' = 0.0, fx_to_inr: 'dict[str, float]' = <factory>, market_pay: 'dict[str, float]' = <factory>, ppp: 'dict[str, float]' = <factory>, remote_foreign: 'RemoteForeignPayConfig' = <factory>, abroad_floors: 'dict[str, float]' = <factory>)"
     },
     "RemoteForeignPayConfig": {
       "type": "object",
@@ -759,6 +812,18 @@
           "type": "boolean",
           "default": true
         },
+        "pending_model": {
+          "type": "string",
+          "default": ""
+        },
+        "pending_min_confidence": {
+          "type": "number",
+          "default": 0.8
+        },
+        "pending_batch_size": {
+          "type": "integer",
+          "default": 20
+        },
         "temperature": {
           "type": "number",
           "default": 0.05
@@ -859,7 +924,7 @@
           "default": "data/faiss"
         }
       },
-      "description": "LLMConfig(enabled: 'bool' = False, provider: 'str' = 'ollama', base_url: 'str' = 'http://127.0.0.1:11434', model: 'str' = 'job-answers', verifier_model: 'str' = 'job-verify', verifier_enabled: 'bool' = True, temperature: 'float' = 0.05, max_tokens: 'int' = 256, keep_alive: 'str' = '30m', max_concurrency: 'int' = 2, auto_save: 'bool' = True, auto_answer_pending: 'bool' = True, retry_pending_jobs: 'bool' = True, prompt_pending_questions: 'bool' = False, min_confidence: 'float' = 0.92, min_confidence_rag_agree: 'float' = 0.88, vector_agree_score: 'float' = 0.8, min_confidence_new_experience: 'float' = 0.96, min_confidence_persist: 'float' = 0.98, plain_text_confidence: 'float' = 0.35, uncorroborated_confidence_cap: 'float' = 0.6, rag_agree_input_types: 'list[str]' = <factory>, use_faiss_memory: 'bool' = True, rag_top_k: 'int' = 3, rag_min_score: 'float' = 0.5, vector_auto_answer_score: 'float' = 0.92, embeddings_model: 'str' = 'sentence-transformers/all-MiniLM-L6-v2', faiss_index_dir: 'str' = 'data/faiss')"
+      "description": "LLMConfig(enabled: 'bool' = False, provider: 'str' = 'ollama', base_url: 'str' = 'http://127.0.0.1:11434', model: 'str' = 'job-answers', verifier_model: 'str' = 'job-verify', verifier_enabled: 'bool' = True, pending_model: 'str' = '', pending_min_confidence: 'float' = 0.8, pending_batch_size: 'int' = 20, temperature: 'float' = 0.05, max_tokens: 'int' = 256, keep_alive: 'str' = '30m', max_concurrency: 'int' = 2, auto_save: 'bool' = True, auto_answer_pending: 'bool' = True, retry_pending_jobs: 'bool' = True, prompt_pending_questions: 'bool' = False, min_confidence: 'float' = 0.92, min_confidence_rag_agree: 'float' = 0.88, vector_agree_score: 'float' = 0.8, min_confidence_new_experience: 'float' = 0.96, min_confidence_persist: 'float' = 0.98, plain_text_confidence: 'float' = 0.35, uncorroborated_confidence_cap: 'float' = 0.6, rag_agree_input_types: 'list[str]' = <factory>, use_faiss_memory: 'bool' = True, rag_top_k: 'int' = 3, rag_min_score: 'float' = 0.5, vector_auto_answer_score: 'float' = 0.92, embeddings_model: 'str' = 'sentence-transformers/all-MiniLM-L6-v2', faiss_index_dir: 'str' = 'data/faiss')"
     },
     "WhatsAppConfig": {
       "type": "object",
@@ -1079,6 +1144,10 @@
           "type": "boolean",
           "default": true
         },
+        "company_max_per_platform": {
+          "type": "integer",
+          "default": 1
+        },
         "company_window_days": {
           "type": "integer",
           "default": 30
@@ -1110,7 +1179,7 @@
           }
         }
       },
-      "description": "ApplicationConfig(jobs_per_platform: 'int' = 0, max_jobs_per_run: 'int' = 0, require_review: 'bool' = False, review_dir: 'str' = 'data/review', delay_seconds_min: 'int' = 2, delay_seconds_max: 'int' = 6, daily_cap_per_platform: 'int' = 300, daily_caps: 'dict[str, int]' = <factory>, break_every_n_jobs: 'int' = 40, break_seconds_min: 'int' = 30, break_seconds_max: 'int' = 90, apply_workers: 'int' = 10, naukri_apply_workers: 'int' = 10, hirist_apply_workers: 'int' = 10, instahyre_apply_workers: 'int' = 5, parallel_platforms: 'bool' = False, max_parallel_platforms: 'int' = 6, dry_run: 'bool' = False, min_jd_score: 'float' = 0.0, skip_location_blocked: 'bool' = True, skip_ineligible_salary: 'bool' = True, min_inr_salary_lpa: 'float' = 25.0, apply_retries: 'int' = 1, retry_backoff_ms: 'int' = 1500, interactive_questions: 'bool' = True, confirm_new_answers: 'bool' = True, rag_answer_questions: 'bool' = True, one_job_per_company: 'bool' = True, company_window_days: 'int' = 30, company_max_per_window: 'int' = 10, company_max_per_day: 'int' = 2, enrich_workers: 'int' = 4, pipeline_apply: 'bool' = True, platform_delays: 'PlatformDelaysConfig' = <factory>)"
+      "description": "ApplicationConfig(jobs_per_platform: 'int' = 0, max_jobs_per_run: 'int' = 0, require_review: 'bool' = False, review_dir: 'str' = 'data/review', delay_seconds_min: 'int' = 2, delay_seconds_max: 'int' = 6, daily_cap_per_platform: 'int' = 300, daily_caps: 'dict[str, int]' = <factory>, break_every_n_jobs: 'int' = 40, break_seconds_min: 'int' = 30, break_seconds_max: 'int' = 90, apply_workers: 'int' = 10, naukri_apply_workers: 'int' = 10, hirist_apply_workers: 'int' = 10, instahyre_apply_workers: 'int' = 5, parallel_platforms: 'bool' = False, max_parallel_platforms: 'int' = 6, dry_run: 'bool' = False, min_jd_score: 'float' = 0.0, skip_location_blocked: 'bool' = True, skip_ineligible_salary: 'bool' = True, min_inr_salary_lpa: 'float' = 25.0, apply_retries: 'int' = 1, retry_backoff_ms: 'int' = 1500, interactive_questions: 'bool' = True, confirm_new_answers: 'bool' = True, rag_answer_questions: 'bool' = True, one_job_per_company: 'bool' = True, company_max_per_platform: 'int' = 1, company_window_days: 'int' = 30, company_max_per_window: 'int' = 10, company_max_per_day: 'int' = 2, enrich_workers: 'int' = 4, pipeline_apply: 'bool' = True, platform_delays: 'PlatformDelaysConfig' = <factory>)"
     },
     "PlatformDelaysConfig": {
       "type": "object",
@@ -1319,6 +1388,29 @@
           "type": "integer",
           "default": 10
         },
+        "greenhouse_queries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "ai engineer",
+            "backend engineer"
+          ]
+        },
+        "greenhouse_countries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "India:IN"
+          ]
+        },
+        "greenhouse_pages": {
+          "type": "integer",
+          "default": 5
+        },
         "expected_salary": {
           "type": "string",
           "default": ""
@@ -1337,6 +1429,18 @@
         "hn_email_daily_limit": {
           "type": "integer",
           "default": 10
+        },
+        "claude_fit_check": {
+          "type": "boolean",
+          "default": true
+        },
+        "fit_check_model": {
+          "type": "string",
+          "default": "opus"
+        },
+        "fit_check_batch_size": {
+          "type": "integer",
+          "default": 20
         },
         "gmail_app_password": {
           "type": "string",

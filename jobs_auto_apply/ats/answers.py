@@ -37,18 +37,32 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^\s*(phone|mobile|telephone)", re.I), "phone"),
     (re.compile(r"linkedin", re.I), "linkedin"),
     (re.compile(r"github", re.I), "github"),
-    (re.compile(r"portfolio|personal (web)?site|^\s*website", re.I), "website"),
+    (re.compile(r"portfolio(?! compan)|personal (web)?site|^\s*website", re.I), "website"),
     (
         re.compile(
-            r"(current|most recent|present|latest)\b.{0,25}\b(company|employer)|^\s*(company|employer|organi[sz]ation)\s*\*?\s*$",
+            r"(current|most recent|present|latest)\b.{0,25}\b(company|employer|organi[sz]ation)"
+            r"|currently (working|employed) (at|with|by|for)\W*$|where do you (currently |presently )?work\b"
+            r"|^\s*(company|employer|organi[sz]ation)\s*\*?\s*$",
             re.I,
         ),
         "employer",
     ),
     (re.compile(r"(current|most recent|latest|present) (job )?title|^\s*job title", re.I), "job_title"),
+    (re.compile(r"(mailing|postal|home|residential|street|current|permanent) address|^\s*address\b", re.I), "address"),
     (re.compile(r"country of residence|which country|current country|country\s*\*?\s*$", re.I), "country"),
     (re.compile(r"^\s*(current )?(location|city)\b|where are you (currently )?(located|based)", re.I), "location"),
 )
+
+
+_YES_NO_START = re.compile(r"\s*(are|is|do|does|did|have|has|can|could|will|would|were|was)\b", re.I)
+_NOTICE_RE = re.compile(
+    r"notice period|how (soon|early|quickly).{0,24}(join|start)|when (can|could|would) you.{0,20}(join|start)"
+    r"|(earliest|available|desired|preferred|possible).{0,25}(start|joining)|^\s*(start|joining) date",
+    re.I,
+)
+_NDA_RE = re.compile(r"\bNDA\b|non-?\s?disclosure", re.I)
+_NDA_SIGN_RE = re.compile(r"\b(agree|agreement by|accept|acknowledge|consent|sign|signature|typing|type)\b", re.I)
+_ABOUT_PAST_RE = re.compile(r"\s*(are|were|have|has|did) you\b", re.I)
 
 
 _DECLINE_RE = re.compile(
@@ -82,6 +96,7 @@ _WITHOUT_SPONSOR_RE = re.compile(r"\bwithout\s+(?:\w+\s+){0,3}sponsor", re.I)
 _TOTAL_YEARS_RE = re.compile(
     r"total (years|yrs)|years of (relevant |professional |work |industry |overall |software )?experience\s*"
     r"(do you have)?\s*(in this (specific )?(job|role|field|position)( field| area)?)?\s*\??\s*\*?\s*$"
+    r"|(experience range|range of experience|years).{0,40}\bprofessional (software )?experience\s*\??\s*\*?\s*$"
     r"|years of experience as an? (software |backend |back-end |full[- ]?stack )?(engineer|developer)",
     re.I,
 )
@@ -198,6 +213,7 @@ def is_bot_check(field: dict[str, Any]) -> bool:
 
 
 def profile_values(config: AppConfig) -> dict[str, str]:
+    from ..profile.application_facts import load_application_facts
     from ..profile_data import load_resume_facts
 
     facts = None
@@ -205,11 +221,18 @@ def profile_values(config: AppConfig) -> dict[str, str]:
         facts = load_resume_facts(config.base_dir)
     except Exception as exc:  # missing or unreadable resume_facts.yaml
         logger.debug("resume facts unavailable: %s", exc)
+    try:
+        app_facts = load_application_facts(config)
+    except Exception as exc:  # missing or unreadable application_facts.yaml
+        logger.debug("application facts unavailable: %s", exc)
+        app_facts = {}
     latest = (facts.experience[0] if facts and facts.experience else {}) or {}
     first, last = split_name(config.user.name)
     address = getattr(config, "address", None)
     city = getattr(address, "city", "") or ""
     country = getattr(address, "country", "") or ""
+    # Where you live now (the same answer Naukri gets); the postal address can be another town.
+    city = str(app_facts.get("current_location") or city).strip()
     location = ", ".join(x for x in (city, country) if x) or (facts.location if facts else "")
     phone = config.user.phone
     code = (config.user.phone_country_code or "").strip()
@@ -224,18 +247,76 @@ def profile_values(config: AppConfig) -> dict[str, str]:
         "linkedin": config.user.linkedin,
         "github": config.user.github,
         "website": config.user.github or config.user.linkedin,
-        "employer": str(latest.get("company") or ""),
+        "employer": str(app_facts.get("current_company") or latest.get("company") or ""),
         "job_title": str(latest.get("title") or ""),
         "country": country,
+        "gender": str(app_facts.get("gender") or "").strip(),
         "location": location,
+        "address": ", ".join(
+            x for x in (getattr(address, k, "") for k in ("line1", "city", "state", "postal_code", "country")) if x
+        )
+        if getattr(address, "line1", "")
+        else "",
     }
 
 
 def direct_answer(label: str, values: dict[str, str]) -> str | None:
     for pattern, key in _RULES:
-        if pattern.search(label):
-            return values.get(key) or None
+        if not pattern.search(label):
+            continue
+        if key in ("employer", "job_title", "address", "location", "country") and _YES_NO_START.match(label):
+            return None  # "Does your current employer know ...?" / "Is your address in India?" is not a name or address
+        return values.get(key) or None
     return None
+
+
+_GENDER_WORDS = {"male": ("male", "man"), "female": ("female", "woman")}
+
+
+def gender_option(label: str, options: list[str], gender: str) -> str | None:
+    """The option for the gender stated in application_facts.yaml; None for any other question."""
+    if not re.search(r"\bgender\b", label, re.I):
+        return None
+    words = _GENDER_WORDS.get(gender.lower(), (gender.lower(),) if gender else ())
+    return next((o for o in options if _norm(o) in words), None)
+
+
+def years_option(years: float, options: list[str]) -> str | None:
+    """The experience band that holds ``years``: 4.5 is "<5 years", not "5-8 years"."""
+    from ..answers.chips import value_in_chip_range
+
+    return next((o for o in options if value_in_chip_range(years, o)), None)
+
+
+def notice_answer(label: str, options: list[str], days: int | None) -> str | None:
+    """Notice period and start date from ``notice_period_days``; None for yes/no wordings."""
+    from ..answers.chips import pick_notice_period_option
+
+    if days is None or not _NOTICE_RE.search(label) or _YES_NO_START.match(label):
+        return None
+    if options:
+        return pick_notice_period_option("Immediately" if days == 0 else f"{days} days", options)
+    if re.search(r"\bdays\b", label, re.I):
+        return str(days)
+    if days == 0:
+        return "0 days, available immediately" if re.search("notice", label, re.I) else "Immediately"
+    return f"{days} days"
+
+
+def nda_answer(field: dict[str, Any], name: str) -> str | None:
+    """Agreement to a form's NDA: the typed name, or its accepting option."""
+    label = field.get("label") or ""
+    if not _NDA_RE.search(label) or not _NDA_SIGN_RE.search(label) or _ABOUT_PAST_RE.match(label):
+        return None
+    options = field.get("options") or []
+    if options:
+        accepting = [
+            o
+            for o in options
+            if re.match(r"\s*(yes|(i )?(have read and )?(agree|accept|acknowledge|consent))\b", o, re.I)
+        ]
+        return accepting[0] if accepting else None
+    return name if re.search(r"\bname\b|\bsign|\btyp(e|ing)\b", label, re.I) else "I agree"
 
 
 def _norm(text: str) -> str:
@@ -270,8 +351,16 @@ async def resolve_fields(
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """(answers by label, required fields left unanswered). Optional misses are simply left blank."""
     from ..application_questions import resolve_question_answers
+    from ..profile.application_facts import load_application_facts
 
     values = profile_values(config)
+    try:
+        app_facts = load_application_facts(config)
+    except Exception as exc:  # missing or unreadable application_facts.yaml
+        logger.debug("application facts unavailable: %s", exc)
+        app_facts = {}
+    days = app_facts.get("notice_period_days")
+    notice_days = int(days) if str(days).isdigit() else None
     authorized = config.ats.work_authorized_countries or [values["country"]]
     job_location = str(getattr(job, "meta", {}).get("location") or "")
     answers: dict[str, str] = {}
@@ -279,12 +368,17 @@ async def resolve_fields(
     for field in fields:
         label = field["label"]
         if is_demographic(label):
-            # Never guessed about the person: a required one is declined, and with no decline
-            # option the job goes to the apply-by-hand list.
+            # Gender comes from application_facts.yaml. Nothing else is guessed about the person: a
+            # required one is declined, and with no decline option the job goes to the apply-by-hand list.
             if field.get("required"):
-                decline = decline_option(field.get("options") or [])
+                options = field.get("options") or []
+                decline = gender_option(label, options, values["gender"]) or decline_option(options)
                 if decline:
                     answers[label] = decline
+            continue
+        if field.get("required") and _is_consent_box(field):
+            # "By clicking Acknowledge, you agree ..." has one box: its only option is the answer.
+            answers[label] = field["options"][0]
             continue
         if is_bot_check(field):
             continue  # never answered here; a required one sends the job to the apply-by-hand list
@@ -307,8 +401,19 @@ async def resolve_fields(
                 answers[label] = pay
             continue
         if _TOTAL_YEARS_RE.search(label) and getattr(config.profile, "years_experience", 0):
-            answers[label] = str(config.profile.years_experience)
+            years, options = config.profile.years_experience, field.get("options") or []
+            answers[label] = (years_option(years, options) or "") if options else str(years)
             continue
+        notice = notice_answer(label, field.get("options") or [], notice_days)
+        if notice:
+            answers[label] = notice
+            continue
+        if app_facts.get("sign_ndas") is True:
+            signed = nda_answer(field, values["name"])
+            if signed:
+                logger.info("Signing the NDA for %s @ %s", job.title, job.company)
+                answers[label] = signed
+                continue
         direct = direct_answer(label, values)
         if direct:
             answers[label] = direct
@@ -317,10 +422,21 @@ async def resolve_fields(
         # Optional and not a profile basic (prefix, suffix, referrer...): left blank, no LLM call.
 
     if ask:
-        resolved = await resolve_question_answers(
-            config, job, job.description, ask, interactive=False, defer_new=True, verify_free_text=True
-        )
-        answers.update({k: v for k, v in resolved.items() if v})
+        # The same call as Naukri and Hirist. "Why us" goes separately: it is written per company.
+        why = [f for f in ask if is_why_company_question(f["label"])]
+        rest = [f for f in ask if not is_why_company_question(f["label"])]
+        for batch, per_company in ((rest, False), (why, True)):
+            if batch:
+                resolved = await resolve_question_answers(
+                    config,
+                    job,
+                    job.description,
+                    batch,
+                    interactive=False,
+                    defer_new=True,
+                    verify_free_text=per_company,
+                )
+                answers.update({k: v for k, v in resolved.items() if v})
 
     missing: list[dict[str, Any]] = []
     for field in fields:
@@ -339,6 +455,18 @@ async def resolve_fields(
     return answers, missing
 
 
+_CONSENT_RE = re.compile(r"\b(acknowledge|accept|agree|consent|i confirm|i certify|read, reviewed)\b", re.I)
+
+
+def _is_consent_box(field: dict[str, Any]) -> bool:
+    """A checkbox with exactly one option that asks the candidate to agree or acknowledge."""
+    return (
+        field.get("kind") == "checkbox_group"
+        and len(field.get("options") or []) == 1
+        and bool(_CONSENT_RE.search(field.get("label") or ""))
+    )
+
+
 def defer_for_answers(config: AppConfig, job: JobListing, missing: list[dict[str, Any]]) -> None:
     """Queue the questions we could not answer, and come back to the job once they are answered."""
     from ..pending_questions import queue_unanswered
@@ -353,7 +481,7 @@ def defer_for_answers(config: AppConfig, job: JobListing, missing: list[dict[str
     elif any(is_demographic(f["label"]) for f in missing):
         reason = "required self-identification question with no decline option"
     elif any(is_salary(f["label"]) for f in missing):
-        reason = "salary question (current pay, which is not told to foreign employers)"
+        reason = "salary question (current pay for a job outside India, or a figure not set)"
     elif any(_AUTH_RE.search(f["label"]) or _SPONSOR_RE.search(f["label"]) for f in missing):
         reason = "work-authorization question for an unclear country"
     if reason:

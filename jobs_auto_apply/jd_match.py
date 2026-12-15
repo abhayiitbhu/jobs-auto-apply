@@ -24,7 +24,8 @@ EmbedFn = Callable[[list[str]], list[list[float]]]
 
 _CHUNK_WORDS = 100
 _MIN_JD_WORDS = 40  # shorter than this is a failed scrape, not a job description
-_FULL_SKILL_HITS = 4  # naming this many of the candidate's skills earns the full skill half
+DEFAULT_SKILL_WEIGHT = 2.0  # a core skill without an entry in profile.skill_weights
+_SKILL_SCALE = 5.0  # weight named by the JD at which the skill half reaches 63%; it never quite fills
 _ALIASES = {
     "generative ai": ("genai", "gen ai"),
     "llm": ("large language model",),
@@ -53,11 +54,28 @@ def _unit(vector: list[float]) -> list[float]:
     return [x / norm for x in vector] if norm else vector
 
 
-def score_jd(jd: str, resume: str, embed: EmbedFn, skills: list[str] | None = None) -> float | None:
+def skill_score(jd: str, skills: list[str], weights: dict[str, float] | None = None) -> float:
+    """0-1 for the candidate's skills a JD names, the telling ones (high weight) counting most.
+
+    Each further skill adds less, with no point where a few matches earn full marks: a DevOps ad
+    naming Python, Docker and Kubernetes must not score like one asking for LLM and RAG work.
+    """
+    by_name = {name.lower(): float(weight) for name, weight in (weights or {}).items()}
+    total = sum(by_name.get(skill.lower(), DEFAULT_SKILL_WEIGHT) for skill in skills_in(jd, skills))
+    return 1 - math.exp(-total / _SKILL_SCALE)
+
+
+def score_jd(
+    jd: str,
+    resume: str,
+    embed: EmbedFn,
+    skills: list[str] | None = None,
+    weights: dict[str, float] | None = None,
+) -> float | None:
     """How well a JD fits (roughly 0-1), or None when it cannot be judged.
 
-    With ``skills``, half the score is embedding similarity and half is how many of those
-    skills the JD names: similarity alone ranks a sales ad close to a real engineering one.
+    With ``skills``, half the score is embedding similarity and half is ``skill_score``
+    for the skills the JD names: similarity alone ranks a sales ad close to a real engineering one.
     """
     if len((jd or "").split()) < _MIN_JD_WORDS or not (resume or "").strip():
         return None
@@ -73,8 +91,7 @@ def score_jd(jd: str, resume: str, embed: EmbedFn, skills: list[str] | None = No
     similarity = sum(top) / len(top)
     if not skills:
         return similarity
-    overlap = min(len(skills_in(jd, skills)), _FULL_SKILL_HITS) / _FULL_SKILL_HITS
-    return (similarity + overlap) / 2
+    return (similarity + skill_score(jd, skills, weights)) / 2
 
 
 @lru_cache(maxsize=4)
@@ -91,7 +108,7 @@ def resume_jd_score(config: AppConfig, jd: str) -> float | None:
         return None
     path = config.resume_path
     resume = _resume_text(str(path), path.stat().st_mtime)
-    return score_jd(jd, resume, model.embed_documents, config.profile.core_skills)
+    return score_jd(jd, resume, model.embed_documents, config.profile.core_skills, config.profile.skill_weights)
 
 
 SPONSOR_BONUS = 0.05  # score lift for a job that offers visa sponsorship or relocation
@@ -135,6 +152,61 @@ def sponsorship_signal(jd: str) -> str | None:
     return None
 
 
+# Countries and regions a remote job can be limited to, besides those ``job_country`` knows.
+_FOREIGN_REGION = re.compile(
+    r"\b(?:emea|europe|european union|eu|latam|latin america|(?:north|south) america|americas|australia|new zealand"
+    r"|anz|ireland|poland|spain|portugal|france|italy|switzerland|austria|belgium|sweden|norway|denmark|finland"
+    r"|romania|bulgaria|czech\w*|hungary|greece|ukraine|serbia|croatia|estonia|lithuania|latvia|israel|turkey"
+    r"|brazil|mexico|argentina|colombia|chile|costa rica|japan|korea|philippines|vietnam|indonesia|malaysia"
+    r"|thailand|taiwan|china|hong kong|south africa|nigeria|kenya|egypt|pakistan|dach|nordics|benelux)\b",
+    re.I,
+)
+_INDIA_INCLUDED = re.compile(
+    r"\b(?:world-?wide|global(?:ly)?|anywhere|everywhere|apac|asia(?:[- ]pacific)?|india)\b", re.I
+)
+# The posting itself opens the role to India; "offices in the US and India" does not.
+_JD_ACCEPTS_INDIA = re.compile(
+    r"\b(?:work|working|hire|hiring|remote|remotely|based|located|reside|live|candidates|applicants)"
+    r"(?: (?!not\b)\w+){0,2} (?:from|in) (?:anywhere\b(?! in (?:the )?(?:us|u\.s|united|uk|eu|canada))|india\b)"
+    r"|\b(?:remote|hire|hiring)[ ,(-]{1,3}(?:world-?wide|globally|anywhere\b(?! in (?:the )?(?:us|u\.s|united|uk|eu|canada)))",
+    re.I,
+)
+_JD_FOREIGN_ONLY = re.compile(
+    rf"\b(?:must|need to|required to|have to) (?:currently )?(?:be (?:physically )?(?:based|located|residing)|reside|live)"
+    rf" (?:with)?in {_FOREIGN}\b|\b(?:us|u\.s\.|usa|uk|eu|canada)[- ]only\b|\bremote \(?within {_FOREIGN}\b",
+    re.I,
+)
+_VISA_OFFERED = re.compile(r"sponsor", re.I)
+
+
+def remote_country_limit(jd: str, meta: dict[str, Any] | None) -> str | None:
+    """Where a remote job is limited to when that leaves out India, else None.
+
+    "Remote - US" means hired in the US, not from anywhere. Lifted when the location or the
+    posting also takes India (or the whole world), or when visa sponsorship is offered.
+    Relocation help alone does not lift it: for a remote job that is a move within the country.
+    """
+    from .salary import is_remote_job, job_country, names_india
+
+    meta = meta or {}
+    location = str(meta.get("location") or "")
+    if not is_remote_job(location, meta.get("remote")):
+        return None
+    if names_india(location) or _INDIA_INCLUDED.search(location):
+        return None
+    text = jd or ""
+    limited = job_country(location) or _FOREIGN_REGION.search(location)
+    if not limited and not _JD_FOREIGN_ONLY.search(text):
+        return None
+    if _JD_ACCEPTS_INDIA.search(text):
+        return None
+    if sponsorship_signal(text) == "offered" and any(
+        _VISA_OFFERED.search(m.group(0)) for m in _OFFERS_SPONSORSHIP.finditer(text)
+    ):
+        return None
+    return location if limited else "a country named in the JD"
+
+
 def _needs_visa(meta: dict[str, Any] | None) -> bool:
     """True only for an onsite job in a known country other than India. Remote, Indian and
     unknown locations need no visa (or cannot be told apart), so a "no sponsorship" line is moot."""
@@ -161,7 +233,8 @@ def jd_skip_reason(
     Fails open: a missing JD, resume or model never blocks an apply. A job the user
     ``approved`` in review is never second-guessed. A JD that rules out visa sponsorship is
     skipped when the job (``meta`` location/remote) is onsite outside India (sure rejection from
-    India); one that offers sponsorship or relocation gets ``SPONSOR_BONUS`` added before the
+    India), and so is a remote job limited to other countries
+    (``remote_country_limit``); one that offers sponsorship or relocation gets ``SPONSOR_BONUS`` added before the
     cutoff. ``min_jd_score <= 0`` turns all of this off.
     """
     if approved:
@@ -173,6 +246,9 @@ def jd_skip_reason(
     if signal == "none" and _needs_visa(meta):
         logger.info("JD rules out visa sponsorship - skipping %r", title)
         return "JD rules out visa sponsorship"
+    limit = remote_country_limit(jd, meta)
+    if limit:
+        return f"remote only within {limit[:80]}"
     try:
         score = resume_jd_score(config, jd)
     except Exception as exc:

@@ -66,7 +66,7 @@ def test_skip_when_no_sponsorship_even_with_high_score():
     "meta",
     [
         {"location": "Remote (Worldwide)"},
-        {"location": "Berlin, Germany", "remote": True},
+        {"location": "Remote - India or Germany", "remote": True},
         {"location": "Bengaluru, India"},
         {"location": ""},
         None,

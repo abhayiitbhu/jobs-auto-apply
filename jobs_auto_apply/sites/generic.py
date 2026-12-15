@@ -19,7 +19,7 @@ from ..config import AppConfig, SiteFiltersConfig
 from ..cookies import inject_cookies as _inject
 from ..jd import extract_job_description
 from ..jd_match import jd_skip_reason
-from ..job_selection import best_new_per_company, load_applied_companies
+from ..job_selection import best_new_per_company, company_cap, load_applied_companies
 from ..page_load import goto_settled
 from ..salary import salary_skip_reason
 from ..site_form import apply_on_site_form
@@ -200,27 +200,39 @@ async def collect_job_listings(page: Page, config: AppConfig, key: str, limit: i
     seen: set[str] = set()
     # Weekday pages its results with a Next button (20 jobs a page), so max_pages counts pages there.
     paged = spec.key == "weekday"
+    # Companies already at their apply limit are dropped here, so paging runs on until real candidates turn up.
+    capped: set[str] = set()
+    if paged and config.application.one_job_per_company:
+        capped = load_applied_companies(config.applied_jobs_path, source=spec.key, cap=company_cap(config))
     for search_url in urls:
         try:
             await goto_settled(page, search_url)
             pages_to_walk = max(1, filters.max_pages) if paged else 1
+            stale_pages = 0
             for page_no in range(pages_to_walk):
                 if page_no:
                     next_btn = page.get_by_role("button", name=re.compile(r"^next\b", re.I)).first
                     if await next_btn.count() == 0 or not await next_btn.is_enabled():
                         break
                     await next_btn.click()
-                    await page.wait_for_timeout(2000)
+                    # Wait for the cards to actually change; a fixed pause re-read a stale page and ended the walk at 40.
+                    for _ in range(20):
+                        await page.wait_for_timeout(750)
+                        fresh = await page.evaluate(_EXTRACT_JS, pattern)
+                        if any(urldefrag(urljoin(spec.origin, r["url"]))[0] not in seen for r in fresh):
+                            break
                 if not paged:
                     await _scroll(page, max(1, filters.max_pages) * 3)
                 rows = await page.evaluate(_EXTRACT_JS, pattern)
-                before = len(listings)
+                before = len(seen)
                 for row in rows:
                     url = urldefrag(urljoin(spec.origin, row["url"]))[0]
                     if url in seen:
                         continue
                     seen.add(url)
                     title, company = _parse_card(spec, url, row.get("lines", []), row.get("label", ""))
+                    if capped and company and company != spec.label and company_key(company) in capped:
+                        continue
                     meta = {}
                     if spec.key == "weekday":
                         # The card shows the job's own pay: keep it, so the gate sees it before the page opens.
@@ -232,10 +244,22 @@ async def collect_job_listings(page: Page, config: AppConfig, key: str, limit: i
                     )
                     if limit and len(listings) >= limit:
                         break
+                if paged:
+                    logger.info(
+                        "%s page %d: %d new cards, %d eligible so far",
+                        spec.label,
+                        page_no + 1,
+                        len(seen) - before,
+                        len(listings),
+                    )
                 if limit and len(listings) >= limit:
                     break
-                if paged and len(listings) == before:
-                    break  # a page with no new jobs: nothing further to walk
+                if paged and len(seen) == before:
+                    stale_pages += 1
+                    if stale_pages >= 2:
+                        break  # two pages in a row with no new jobs: nothing further to walk
+                else:
+                    stale_pages = 0
         except Exception as exc:
             logger.warning("%s: collect failed for %s: %s", spec.label, search_url, exc)
             continue
@@ -283,7 +307,7 @@ async def resolve_apply_target(page: Page, context: BrowserContext, spec: SiteSp
 
 
 def _company_already_applied(config: AppConfig, spec: SiteSpec, job: JobListing) -> bool:
-    """One role per company on this board: an employer applied to here before is not applied to again.
+    """At most ``company_max_per_platform`` roles per company on this board.
 
     Jobs go one at a time and each apply is saved at once, so this also holds within a batch.
     """
@@ -291,7 +315,9 @@ def _company_already_applied(config: AppConfig, spec: SiteSpec, job: JobListing)
         return False
     if not job.company or job.company == spec.label:
         return False  # the board's own name stands in when a card names no employer
-    return company_key(job.company) in load_applied_companies(config.applied_jobs_path, source=spec.key)
+    return company_key(job.company) in load_applied_companies(
+        config.applied_jobs_path, source=spec.key, cap=company_cap(config)
+    )
 
 
 _TOKYODEV_BLOCKERS = re.compile(r"Japan residents only|(?:Conversational|Business|Fluent|Native) Japanese", re.I)
@@ -307,7 +333,7 @@ async def apply_to_site_job(
     page: Page, context: BrowserContext, job: JobListing, config: AppConfig, spec: SiteSpec
 ) -> bool | None:
     if spec.kind != "talent" and _company_already_applied(config, spec, job):
-        logger.info("Skipping %s job: %s @ %s — already applied to this company", spec.label, job.title, job.company)
+        logger.info("Skipping %s job: %s @ %s — company already at its apply limit", spec.label, job.title, job.company)
         return None
     data = None
     if spec.kind == "talent":

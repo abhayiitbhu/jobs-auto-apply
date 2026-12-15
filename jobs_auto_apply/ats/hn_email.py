@@ -17,7 +17,7 @@ from typing import Any
 
 from ..company_budget import release, try_claim
 from ..config import AppConfig
-from ..job_selection import company_limit_applies, load_applied_companies
+from ..job_selection import company_cap, company_limit_applies, load_applied_companies
 from ..utils import company_key, job_key, load_applied_jobs, save_applied_job, should_skip_company
 from .boards import html_to_text
 from .http import get_json
@@ -63,10 +63,15 @@ def region_ok(header: str) -> bool:
     return all(_OPEN_REGION.search(m.group(1)) for m in _REMOTE_REGION.finditer(header))
 
 
+def _plain(segment: str) -> str:
+    """Drop "(...)" notes, closed or cut off: "Lead (TS / React" -> "Lead"."""
+    return re.sub(r"\s*\([^)]*\)?", "", segment).strip()
+
+
 def role_from_header(header: str) -> str:
     """ "Acme | Senior Backend Engineer | REMOTE" -> "Senior Backend Engineer"."""
     parts = [p.strip() for p in header.split("|")]
-    return parts[1][:120] if len(parts) > 1 else ""
+    return _plain(parts[1])[:120] if len(parts) > 1 else ""
 
 
 _SIDE_ROLE = re.compile(r"part[- ]?time|intern|student|junior|\bcontract", re.I)
@@ -77,11 +82,42 @@ def pick_role(config: AppConfig, header: str) -> str:
     from .discover import title_wanted
 
     for segment in header.split("|")[1:]:
-        for role in re.split(r",|;|/|\s+or\s+|\s+and\s+", segment):
+        for role in re.split(r",|;|/|\s+or\s+|\s+and\s+", _plain(segment)):
             role = role.strip()
             if len(role) > 3 and not _SIDE_ROLE.search(role) and title_wanted(config, role):
                 return role[:120]
     return role_from_header(header)
+
+
+# Not a salaried engineering job: sales reps, commission-only, unpaid. The model invents experience for these.
+_NOT_AN_ENGINEERING_JOB = re.compile(
+    r"commission[- ]?(?:only|based)|\b1099\b|\bunpaid\b|equity[- ]only|\bsales\b|account executive"
+    r"|business development|\bSDR\b|\bBDR\b|\breseller\b|\baffiliate\b|\brecruiter\b",
+    re.I,
+)
+_COMMISSION_ONLY = re.compile(r"commission[- ]?(?:only|based)|\b1099\b|\bunpaid\b|equity[- ]only", re.I)
+
+
+# Engineering jobs outside software, AI and data: the profile has no experience in them.
+_OTHER_FIELD = re.compile(
+    r"network|sysadmin|system administrator|helpdesk|help desk|desktop support|hardware|firmware|embedded"
+    r"|mechanical|electrical|civil|chemical|biomedical|\bFPGA\b|\bASIC\b|security analyst|\bSOC\b|devsecops"
+    r"|accountant|nurse|physician|clinical|lawyer|marketing|designer|copywriter|customer (?:success|support)",
+    re.I,
+)
+
+
+def unfit_post(header: str, post: str) -> bool:
+    """True when the post is not a software, AI or data job: sales, commission-only, unpaid, or another field."""
+    parts = [p.strip() for p in header.split("|")]
+    role = parts[1] if len(parts) > 1 else header  # the company name is not the role
+    if _NOT_AN_ENGINEERING_JOB.search(role) or _OTHER_FIELD.search(role):
+        return True
+    # Commission-only and unpaid are told in the post's opening, not in a sentence about customers.
+    if _COMMISSION_ONLY.search(post[:600]):
+        return True
+    # An odd title ("Member of Technical Staff") is not proof of a non-software role: keep it.
+    return False
 
 
 def email_leads(config: AppConfig) -> list[tuple[str, dict[str, Any]]]:
@@ -90,7 +126,7 @@ def email_leads(config: AppConfig) -> list[tuple[str, dict[str, Any]]]:
     mailed: set[str] = set()
     if company_limit_applies(config, SOURCE):
         for source in (SOURCE, "ats"):
-            mailed |= load_applied_companies(config.applied_jobs_path, source=source)
+            mailed |= load_applied_companies(config.applied_jobs_path, source=source, cap=company_cap(config))
     leads = []
     for key, item in load_manual(config.base_dir).items():
         if item.get("source") != SOURCE or job_key(SOURCE, key.split(":", 1)[-1]) in done:
@@ -111,12 +147,40 @@ def signature(config: AppConfig) -> str:
     return "\n".join(line for line in lines if line)
 
 
+_GREETING = re.compile(r"^\s*(?:hi|hello|hey|dear)\b[ ,]*([^\n,:]*)[,:]?\s*\n*", re.I)
+
+
+def fix_greeting(body: str, *, company: str, post: str) -> str:
+    """Keep "Hi Roman," only when the post names Roman and he is not the company; else "Hi,"."""
+    m = _GREETING.match(body)
+    name = m.group(1).strip() if m else ""
+    rest = body[m.end() :] if m else body
+    own = {w.lower() for w in re.findall(r"[A-Za-z]+", company)} | {"there", "team", "all", "everyone", "hiring"}
+    words = re.findall(r"[A-Za-z]+", name)
+    ok = len(words) == 1 and words[0].lower() not in own and re.search(rf"\b{re.escape(words[0])}\b", post)
+    return f"Hi {words[0]},\n\n{rest.lstrip()}" if ok else f"Hi,\n\n{rest.lstrip()}"
+
+
+_SIGNOFF = re.compile(r"^(best|thanks|thank you|regards|best regards|cheers|sincerely)[,.!]?$", re.I)
+
+
+def strip_signoff(config: AppConfig, body: str) -> str:
+    """Remove a closing "Best, <name>" the model added: the signature block follows."""
+    own = {v.lower() for v in (config.user.name, config.user.email, config.user.name.split()[0]) if v}
+    lines = body.strip().splitlines()
+    while lines and (
+        not lines[-1].strip() or lines[-1].strip().lower().rstrip(",.") in own or _SIGNOFF.match(lines[-1].strip())
+    ):
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
 def build_message(config: AppConfig, *, to: str, subject: str, body: str) -> EmailMessage:
     msg = EmailMessage()
     msg["From"] = f"{config.user.name} <{config.user.email}>"
     msg["To"] = to
     msg["Subject"] = subject
-    msg.set_content(f"{body.strip()}\n\n{signature(config)}\n")
+    msg.set_content(f"{strip_signoff(config, body)}\n\nBest,\n{signature(config)}\n")
     resume = config.resume_path
     msg.add_attachment(resume.read_bytes(), maintype="application", subtype="pdf", filename=resume.name)
     return msg
@@ -166,6 +230,9 @@ def send_hn_emails(config: AppConfig) -> int:
             break
         post_id = key.split(":", 1)[-1]
         post = _post_text(post_id) or str(item.get("note") or "")
+        if unfit_post(str(item.get("title") or ""), post):
+            logger.info("HN: not emailing %s, not an engineering job (sales or commission only)", item.get("company"))
+            continue
         to = pick_address(post) or pick_address(str(item.get("note") or ""))
         company = str(item.get("company") or "")
         role = pick_role(config, str(item.get("title") or ""))
@@ -178,15 +245,21 @@ def send_hn_emails(config: AppConfig) -> int:
             logger.info("HN: not emailing %s, company budget: %s", company, reason)
             continue
         body = generate_hn_email_llm(config, company=company, role=role, post=post)
+        if body and body.strip().upper().startswith("SKIP"):
+            logger.info("HN: not emailing %s, the role does not match the profile", company)
+            release(claim)
+            continue
         try:
             if not body:
                 logger.warning("HN: no note written for %s, will try again next run", company)
                 continue
             subject = f"Application: {role or 'Software Engineer'} ({config.user.name}, via HN Who is hiring)"
+            body = fix_greeting(body, company=company, post=post)
             msg = build_message(config, to=to, subject=subject, body=body)
             if config.application.dry_run:
                 logger.info("[DRY RUN] Would email %s about %s @ %s:\n%s", to, role, company, body)
                 continue
+            logger.info("HN: emailing %s about %s @ %s:\n%s", to, role, company, body)
             try:
                 _send(config, password, msg)
             except smtplib.SMTPAuthenticationError as exc:

@@ -35,7 +35,34 @@ DEFAULT_FX_TO_INR: dict[str, float] = {
     "SGD": 64,
     "AUD": 56,
     "AED": 23,
+    "JPY": 0.57,
     "INR": 1,
+}
+# Local currency that buys what 1 US dollar buys in the US: World Bank PPP for household
+# spending (PA.NUS.PRVT.PP), 2025. Turns Indian pay into the pay for a similar lifestyle abroad.
+DEFAULT_PPP: dict[str, float] = {
+    "IN": 19.84,
+    "US": 1,
+    "GB": 0.702,
+    "DE": 0.719,
+    "NL": 0.767,
+    "CA": 1.26,
+    "SG": 1.024,
+    "AE": 2.527,
+    "JP": 103.3,
+}
+# Median yearly software engineer pay (total compensation, all levels) per country in its own
+# currency: levels.fyi, December 2026.
+DEFAULT_MARKET_PAY: dict[str, float] = {
+    "IN": 3_049_084,
+    "US": 200_000,
+    "GB": 95_098,
+    "DE": 87_036,
+    "NL": 99_500,
+    "CA": 142_735,
+    "SG": 116_000,
+    "AE": 338_000,
+    "JP": 8_646_149,
 }
 # Lowest yearly pay worth relocating for, in the country's currency: about the work-visa minimum.
 DEFAULT_ABROAD_FLOORS: dict[str, float] = {
@@ -55,6 +82,7 @@ COUNTRY_CURRENCY = {
     "CA": "CAD",
     "SG": "SGD",
     "AE": "AED",
+    "JP": "JPY",
     "IN": "INR",
 }
 
@@ -82,6 +110,21 @@ def convert(amount: float, src: str, dst: str, fx: dict[str, float]) -> float | 
     if src not in fx or dst not in fx:
         return None
     return amount * fx[src] / fx[dst]
+
+
+def same_lifestyle_pay(lpa: float, country: str, ppp: dict[str, float]) -> float | None:
+    """Yearly pay in the country's currency that buys there what ``lpa`` lakhs buy in India."""
+    if not lpa or country not in COUNTRY_CURRENCY or not ppp.get("IN") or not ppp.get(country):
+        return None
+    return lpa * 100_000 / ppp["IN"] * ppp[country]
+
+
+def expected_pay_abroad(lpa: float, country: str, market: dict[str, float], ppp: dict[str, float]) -> float | None:
+    """Yearly pay to ask for in a country: as far above or below the software engineer median
+    there as ``lpa`` lakhs is in India, but no more than the same-lifestyle pay."""
+    # Both tables map India and the country to equivalent amounts, so the same scaling applies.
+    amounts = [v for table in (market, ppp) if (v := same_lifestyle_pay(lpa, country, table)) is not None]
+    return min(amounts) if amounts else None
 
 
 # Location words → ISO country. Matched case-insensitively, except "US", which is also a word.
@@ -125,6 +168,7 @@ _COUNTRY_ALIASES: dict[str, tuple[str, ...]] = {
     "CA": ("canada", "toronto", "vancouver", "montreal"),
     "SG": ("singapore",),
     "AE": ("united arab emirates", "uae", "dubai", "abu dhabi"),
+    "JP": ("japan", "tokyo", "osaka", "kyoto", "yokohama", "fukuoka"),
 }
 
 
@@ -142,6 +186,12 @@ def job_country(location: str) -> str:
     if us and (best is None or us.start() < best[0]):
         best = (us.start(), "US")
     return best[1] if best else ""
+
+
+def names_india(location: str) -> bool:
+    """True when India or one of its cities is anywhere in the location, not just named first."""
+    low = (location or "").lower()
+    return any(re.search(rf"(?<![a-z]){re.escape(a)}(?![a-z])", low) for a in _COUNTRY_ALIASES["IN"])
 
 
 def is_remote_job(location: str, remote: bool | None) -> bool:

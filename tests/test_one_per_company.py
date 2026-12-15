@@ -1,4 +1,5 @@
 import unittest
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -20,7 +21,7 @@ def _score(_config, job, **_):
 
 @patch("jobs_auto_apply.job_selection.load_resume_facts", return_value=None)
 @patch("jobs_auto_apply.job_selection.score_job", _score)
-@patch("jobs_auto_apply.job_selection.load_applied_companies", return_value={"done"})
+@patch("jobs_auto_apply.job_selection.load_applied_company_counts", return_value=Counter({"done": 1}))
 class BestNewPerCompanyTest(unittest.TestCase):
     def test_best_role_and_no_applied_company(self, *_):
         jobs = [_job("a", "Zip"), _job("abc", "Zip"), _job("abcd", "Done")]
@@ -41,3 +42,13 @@ class BestNewPerCompanyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@patch("jobs_auto_apply.job_selection.load_resume_facts", return_value=None)
+@patch("jobs_auto_apply.job_selection.score_job", _score)
+@patch("jobs_auto_apply.job_selection.company_cap", return_value=2)
+@patch("jobs_auto_apply.job_selection.load_applied_company_counts", return_value=Counter({"zip": 1}))
+class PriorAppliesCountTest(unittest.TestCase):
+    def test_cap_is_reduced_by_prior_applies(self, *_):
+        jobs = [_job("a", "Zip"), _job("ab", "Zip"), _job("abc", "Zip")]
+        self.assertEqual([j.job_id for j in best_new_per_company(_config(), jobs)], ["abc"])

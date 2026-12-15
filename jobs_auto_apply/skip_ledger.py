@@ -56,6 +56,7 @@ def rules_fingerprint(config: Any) -> str:
             getattr(instahyre, "experience_max", None),
         ],
         "resume": resume_sig,
+        "claude_fit_check": getattr(getattr(config, "ats", None), "claude_fit_check", None),
     }
     blob = json.dumps(parts, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]

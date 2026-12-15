@@ -165,7 +165,7 @@ Copy `config.example.yaml` to `config.yaml` and edit. Top-level sections:
 |---------|---------|
 | `user` | Name, email, phone, LinkedIn/GitHub — used to fill application forms. `phone_country_code` (e.g. `+91`) formats the phone in cover-letter signatures; `expected_display_name` defaults to your first name. |
 | `profile` | Core skills, roles, headline used for matching and cover notes, plus the role-filter keys (`keep_role_keywords`, `skip_role_keywords`, `skip_role_patterns`, `skip_no_experience_skills` — see "Role filtering"). |
-| `compensation` | Current/expected CTC (CTC questions, cover letter), plus floors and answers for jobs paid in other currencies: `remote_foreign` (remote for a foreign company), `abroad_floors` (onsite, per country), `fx_to_inr`. A posted pay range is answered at its midpoint, never below the floor. |
+| `compensation` | Current/expected CTC (CTC questions, cover letter), plus floors and answers for jobs paid in other currencies: `remote_foreign` (remote for a foreign company), `abroad_floors` (onsite, per country), `fx_to_inr`. Onsite jobs abroad with no posted range are answered with the country's median software engineer pay (`market_pay`) scaled by `expected_ctc_lpa` against India's median, capped at the pay that buys the same lifestyle there (`ppp`). A posted pay range is answered at its midpoint, never below the floor. |
 | `cover_letter` | Cover note mode (`dynamic` / `template`), reference letter path, and options. |
 | `auth`, `browser` | Login method and Chrome-profile / Playwright browser settings. |
 | `paths` | Locations of `application_facts`, `user_memory.json`, `pending_questions.json`, etc. |

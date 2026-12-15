@@ -571,6 +571,8 @@ def generate_rag_answer(
         return uan or None
 
     if group_id == "current_employer":
+        if str(app_facts.get("current_company") or "").strip():
+            return str(app_facts["current_company"]).strip()
         if facts.experience:
             return str(facts.experience[0].get("company", ""))
         return None

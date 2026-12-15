@@ -5,7 +5,10 @@ Three cases:
   midpoint, never below ``application.min_inr_salary_lpa`` and never above the range's top.
 - Remote work for a foreign company: the posted range's midpoint (never below the remote
   floor), else ``compensation.remote_foreign``'s expected band.
-- Onsite abroad: the posted range's midpoint (never below the country floor), else the floor.
+- Onsite abroad: the posted range's midpoint (never below the country floor), else the
+  country's median software engineer pay, scaled by how ``compensation.expected_ctc_lpa``
+  compares with India's median. Never above the pay that buys the same lifestyle there, never
+  below the country floor.
 
 The answer is given in the currency the question names, when it names one.
 """
@@ -22,6 +25,7 @@ from .salary import (
     _looks_like_salary,
     combined_salary_text,
     convert,
+    expected_pay_abroad,
     floors_from_config,
     foreign_floor,
     is_remote_job,
@@ -30,6 +34,8 @@ from .salary import (
 )
 
 _CURRENT = re.compile(r"\b(current|present|last drawn)\b", re.I)
+# Parts of pay we hold no figure for: never answered with the expected salary.
+_OTHER_PAY = re.compile(r"\bother\b.{0,20}\b(component|compensation|benefit)|\bdeferred\b|claw\s?-?back", re.I)
 _EXPECTED = re.compile(r"expect|desired|requirement|looking for|target", re.I)
 _FIXED = re.compile(r"\bfixed\b", re.I)
 # "Fixed + Variable", "total fixed and variable", "gross": the whole CTC, not the fixed part.
@@ -61,8 +67,8 @@ def _is_perk(r: SalaryRange, text: str) -> bool:
 
 
 _HOURLY = re.compile(r"hourly|per hour|/\s*h(?:ou)?r\b", re.I)
-_LABEL_CODE = re.compile(r"\b(USD|EUR|GBP|CAD|SGD|AUD|AED|INR)\b")
-_LABEL_SYMBOL = {"$": "USD", "€": "EUR", "£": "GBP", "₹": "INR"}
+_LABEL_CODE = re.compile(r"\b(USD|EUR|GBP|CAD|SGD|AUD|AED|JPY|INR)\b")
+_LABEL_SYMBOL = {"$": "USD", "€": "EUR", "£": "GBP", "₹": "INR", "¥": "JPY"}
 
 
 def _fmt_lpa(value: float) -> str:
@@ -160,12 +166,35 @@ def _first_amount(text: str) -> str:
     return str(int(value)) if value.is_integer() else f"{value:g}"
 
 
+def _current_pay_in_india(config: Any, job: Any, label: str, *, numeric: bool) -> str | None:
+    """Current pay in lakhs for a job in India; None for any other job, currency or an unset figure."""
+    meta = dict(getattr(job, "meta", None) or {})
+    _, foreign = _job_ranges(job)
+    if foreign or job_country(str(meta.get("location") or "")) != "IN" or _label_currency(label) not in ("", "INR"):
+        return None
+    comp = config.compensation
+    lpa = comp.current_fixed_lpa if asks_fixed_only(label) else comp.current_ctc_lpa
+    if not lpa:
+        return None
+    if re.search(r"\bnumeric\b", label, re.I):  # a bare amount next to a currency picker
+        return str(round(lpa * 100_000))
+    return _fmt_lpa(lpa) if numeric else f"{_fmt_lpa(lpa)} LPA"
+
+
 def ats_salary_answer(config: Any, job: Any, label: str, field: dict[str, Any] | None = None) -> str | None:
     """Answer to a salary question on a company's own application form, or None to leave it
-    for you (current pay, which is never told to a foreign employer)."""
-    if _CURRENT.search(label) and not _EXPECTED.search(label):
+    for you (current pay is told for jobs in India only, never to a foreign employer)."""
+    if _OTHER_PAY.search(label):
         return None
     numeric = bool((field or {}).get("numeric")) or (field or {}).get("type") == "number"
+    if _CURRENT.search(label):
+        current = _current_pay_in_india(config, job, label, numeric=numeric)
+        if not _EXPECTED.search(label):
+            return current
+        if current and not numeric:  # "Current and expected CTC"
+            lpa = expected_lpa_for_job(config, job) or config.compensation.expected_ctc_lpa
+            if lpa:
+                return f"Current {current}, expected {_fmt_lpa(lpa)} LPA"
     fixed = str(getattr(getattr(config, "ats", None), "expected_salary", "") or "")
     if fixed:
         return (_first_amount(fixed) or None) if numeric else fixed
@@ -193,8 +222,10 @@ def ats_salary_answer(config: Any, job: Any, label: str, field: dict[str, Any] |
     period = "hour" if _HOURLY.search(label) else "year"
     country = "" if is_remote_job(location, remote) else job_country(location)
     abroad = floors.abroad_floors()
-    if country and country in abroad:
-        return _format(abroad[country], COUNTRY_CURRENCY[country], period, want=want, numeric=numeric, fx=fx)
+    asked = expected_pay_abroad(comp.expected_ctc_lpa, country, comp.market_pay, comp.ppp) or 0
+    expected = max(round(asked, -3), abroad.get(country, 0))
+    if expected:
+        return _format(expected, COUNTRY_CURRENCY[country], period, want=want, numeric=numeric, fx=fx)
     rf = comp.remote_foreign
     if period == "hour":
         return _format(rf.hourly_expected * HOURS_PER_YEAR, rf.currency, "hour", want=want, numeric=numeric, fx=fx)

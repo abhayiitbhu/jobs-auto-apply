@@ -75,7 +75,7 @@ class ClaudeChat:
             except urllib.error.HTTPError as exc:
                 if exc.code not in _RETRY_STATUS or attempt == 2:
                     raise
-            except (urllib.error.URLError, TimeoutError):
+            except OSError:  # unreachable, timed out, or the connection dropped mid-reply
                 if attempt == 2:
                     raise
             time.sleep(2 * (attempt + 1))

@@ -10,7 +10,7 @@ from ..browser import new_worker_tab
 from ..company_budget import release, try_claim
 from ..config import AppConfig
 from ..jd_match import jd_skip_reason
-from ..job_selection import best_new_per_company, load_applied_companies
+from ..job_selection import best_new_per_company, company_cap, load_applied_company_counts
 from ..limits import apply_cap, scrape_limit
 from ..pacing import DailyCapReached, pace_before_apply, record_applied
 from ..review import enrich_job_for_review
@@ -46,9 +46,10 @@ async def _within_budget(config: AppConfig, job: JobListing, run) -> bool | None
 class CompanyGate:
     """Claim one opening per company while workers run in parallel (first eligible wins)."""
 
-    def __init__(self, config: AppConfig, applied_companies: set[str]) -> None:
+    def __init__(self, config: AppConfig, applied_companies: Counter[str] | set[str]) -> None:
         self._one_per = config.application.one_job_per_company
-        self._claimed = set(applied_companies)
+        self._cap = company_cap(config)
+        self._claimed: Counter[str] = Counter(applied_companies)
         self._lock = asyncio.Lock()
 
     async def try_claim(self, company: str) -> bool:
@@ -58,17 +59,17 @@ class CompanyGate:
         if not key:
             return True
         async with self._lock:
-            if key in self._claimed:
+            if self._claimed[key] >= self._cap:
                 return False
-            self._claimed.add(key)
+            self._claimed[key] += 1
             return True
 
     def release(self, company: str) -> None:
         if not self._one_per:
             return
         key = company_key(company)
-        if key:
-            self._claimed.discard(key)
+        if key and self._claimed[key] > 0:
+            self._claimed[key] -= 1
 
 
 class ApplyBudget:
@@ -178,7 +179,7 @@ async def run_wellfound_pipeline(
             return 0
 
     queue: asyncio.Queue[JobListing | None] = asyncio.Queue(maxsize=workers_n * 3)
-    company_gate = CompanyGate(config, load_applied_companies(config.applied_jobs_path, source="wellfound"))
+    company_gate = CompanyGate(config, load_applied_company_counts(config.applied_jobs_path, source="wellfound"))
     budget = ApplyBudget(cap)
     max_attempts = 1 + max(0, config.application.apply_retries)
     stats = {"queued": 0, "skipped_quick": 0, "applied": 0, "failed": 0, "skipped": 0}

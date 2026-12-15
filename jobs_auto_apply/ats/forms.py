@@ -5,7 +5,8 @@ technical failure) or None (not for us right now: deferred for answers, or moved
 apply-by-hand list because of a CAPTCHA, an email code or an off-ATS form).
 
 No CAPTCHA is solved or worked around: when one blocks the submit, the job goes to the
-apply-by-hand list.
+apply-by-hand list. Greenhouse's emailed security code is read from the applicant's own mailbox
+(see ``email_code``); without mail access that job goes to the list too.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections import Counter
 from typing import Any
 from urllib.parse import urlparse
@@ -25,8 +27,9 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from ..config import AppConfig
 from ..page_load import goto_settled
 from ..utils import JobListing
-from .answers import defer_for_answers, profile_values, resolve_fields
+from .answers import defer_for_answers, gender_option, profile_values, resolve_fields
 from .boards import greenhouse_questions
+from .email_code import wait_for_code
 from .manual import add_manual
 
 logger = logging.getLogger("job_apply")
@@ -65,8 +68,14 @@ async def _body(page: Page) -> str:
 
 async def _captcha_challenge_visible(page: Page) -> bool:
     """A CAPTCHA asking for a human: a visible challenge frame (reCAPTCHA bframe or hCaptcha)."""
-    frames = page.locator('iframe[src*="recaptcha"][src*="bframe"], iframe[src*="hcaptcha"][src*="challenge"]')
+    frames = page.locator(
+        'iframe[src*="recaptcha"][src*="bframe"], iframe[src*="hcaptcha"][src*="frame=challenge"],'
+        ' iframe[src*="hcaptcha"][src*="frame=enclave"]'
+    )
     for i in range(await frames.count()):
+        # hCaptcha keeps its idle enclave frame full-size on the page with visibility: hidden.
+        if not await frames.nth(i).is_visible():
+            continue
         box = await frames.nth(i).bounding_box()
         # reCAPTCHA parks its idle challenge frame far above the page (top: -10000px).
         if box and box["width"] > 50 and box["height"] > 50 and box["y"] + box["height"] > 0:
@@ -154,8 +163,11 @@ async def _finish(page: Page, config: AppConfig, job: JobListing, outcome: str, 
     return None
 
 
-async def _pick_combobox(page: Page, box, answer: str) -> bool:
+async def _pick_combobox(page: Page, box, answer: str, *, first_if_no_match: bool = False, label: str = "") -> bool:
     """Type into a searchable dropdown and pick the option that matches.
+
+    ``first_if_no_match`` is for place searches, whose best hit comes first in other words. Any other
+    dropdown is left blank without a match: the first option could be a wrong answer.
 
     "Baraut, India" finds nothing in a city search: then the part before the comma is tried.
     """
@@ -179,14 +191,36 @@ async def _pick_combobox(page: Page, box, answer: str) -> bool:
         await page.keyboard.press("Escape")
         return False
     texts = [(await options.nth(i).inner_text()).strip().lower() for i in range(count)]
-    index = pick_option_index(answer, texts)
+    index = pick_option_index(answer, texts, label)
+    if index is None:
+        logger.info("Dropdown has no option for %r, options: %s", answer[:40], texts[:8])
+        if not first_if_no_match:
+            await page.keyboard.press("Escape")
+            return False
+        index = 0
     await options.nth(index).click()
     return True
 
 
-def pick_option_index(answer: str, texts: list[str]) -> int:
+_SOURCE_QUESTION = re.compile(r"\b(hear|heard|find out|found|learn(?:ed)?|come across|source|referred)\b", re.I)
+# Best first: the company's own channels, then job boards, then the catch-all.
+_SOURCE_PREFERENCE = (
+    "career",
+    "company website",
+    "website",
+    "job board",
+    "linkedin",
+    "online",
+    "internet",
+    "job posting",
+    "other",
+)
+
+
+def pick_option_index(answer: str, texts: list[str], label: str = "") -> int | None:
     """Exact text, else the first option starting with the answer ("India+91" for "India",
-    not "British Indian Ocean Territory"), else the first option shown."""
+    not "British Indian Ocean Territory"), else (only for "how did you hear about us" questions)
+    the closest channel on the list, else None."""
     want = answer.strip().lower()
     for i, text in enumerate(texts):
         if text == want:
@@ -194,7 +228,48 @@ def pick_option_index(answer: str, texts: list[str]) -> int:
     for i, text in enumerate(texts):
         if text.startswith(want):
             return i
-    return 0
+    if label and _SOURCE_QUESTION.search(label):
+        # "Careers Website" vs "Twilio Careers Site": a source question has no wrong channel,
+        # so a near match is safe, and a required one left blank blocks the submit.
+        words = {w for w in re.findall(r"[a-z]+", want) if len(w) > 3}
+        for i, text in enumerate(texts):
+            if words and any(w.rstrip("s") in text for w in words):
+                return i
+        for keyword in _SOURCE_PREFERENCE:
+            for i, text in enumerate(texts):
+                if keyword in text:
+                    return i
+    return None
+
+
+async def _pick_checkbox(page: Page, name: str, answer: str) -> bool:
+    """Tick the checkbox option that matches the answer (Greenhouse multi-select, consent boxes).
+
+    Matches by option label. A consent question has one box ("Acknowledge", "Accept"): its answer
+    is the question's sentence, so that one box is ticked. With several boxes and no match, nothing
+    is ticked: a guess would answer the question wrongly.
+    """
+    boxes = page.locator(f'input[type="checkbox"][name="{name}"]')
+    count = await boxes.count()
+    if not count:
+        return False
+    texts = [
+        (await boxes.nth(i).evaluate("c => (c.labels && c.labels[0] ? c.labels[0].innerText : c.value) || ''")).strip()
+        for i in range(count)
+    ]
+    lowered = [t.lower() for t in texts]
+    want = answer.strip().lower()
+    index = next((i for i, t in enumerate(lowered) if t == want), None)
+    if index is None:
+        index = next((i for i, t in enumerate(lowered) if t and want.startswith(t)), None)
+    if index is None and count == 1:
+        index = 0
+    if index is None:
+        return False
+    box = boxes.nth(index)
+    if not await box.is_checked():
+        await box.check(force=True)
+    return await box.is_checked()
 
 
 async def _done_before(config: AppConfig, job: JobListing) -> bool:
@@ -222,10 +297,10 @@ _GH_ERRORS = '[id$="-error"], .helper-text--error, [class*="error-message"]'
 _GH_DOM_ID = {"location": "candidate-location"}  # API field name -> input id, where they differ
 
 
-def greenhouse_demographics(schema: dict) -> tuple[list[tuple[str, str]], list[str]]:
-    """Required self-identification questions: ([(input id, its decline option)], labels with no decline option).
+def greenhouse_demographics(schema: dict, gender: str = "") -> tuple[list[tuple[str, str]], list[str]]:
+    """Required self-identification questions: ([(input id, option to pick)], labels with no decline option).
 
-    These are always declined; nothing is guessed about the person.
+    Gender is answered from application_facts.yaml. The rest is declined; nothing is guessed about the person.
     """
     block = schema.get("demographic_questions") or {}
     declines: list[tuple[str, str]] = []
@@ -233,7 +308,10 @@ def greenhouse_demographics(schema: dict) -> tuple[list[tuple[str, str]], list[s
     for question in block.get("questions") or [] if isinstance(block, dict) else []:
         if not question.get("required"):
             continue
-        decline = next((o["label"] for o in question.get("answer_options") or [] if o.get("decline_to_answer")), "")
+        options = [str(o.get("label") or "") for o in question.get("answer_options") or []]
+        decline = gender_option(str(question.get("label") or ""), options, gender) or next(
+            (o["label"] for o in question.get("answer_options") or [] if o.get("decline_to_answer")), ""
+        )
         if decline:
             declines.append((str(question.get("id")), decline))
         else:
@@ -269,6 +347,22 @@ def greenhouse_fields(schema: dict) -> list[dict[str, Any]]:
     return [f for f in fields if f["label"]]
 
 
+async def _enter_code(page: Page, code: str) -> bool:
+    """Type the emailed code: one box per character (#security-input-0, -1, ...) or a single box."""
+    boxes = page.locator('input[id^="security-input"]:visible, input[autocomplete="one-time-code"]:visible')
+    count = await boxes.count()
+    if count == len(code):
+        for i, char in enumerate(code):
+            await boxes.nth(i).fill(char)
+    elif count == 1:
+        await boxes.first.fill(code)
+    else:
+        logger.warning("Greenhouse: %d code box(es) for a %d-character code", count, len(code))
+        return False
+    await page.wait_for_timeout(500)
+    return True
+
+
 async def apply_greenhouse(page: Page, job: JobListing, config: AppConfig) -> bool | None:
     slug, job_id = job.meta["ats_slug"], job.meta["ats_job_id"]
     schema = await asyncio.to_thread(greenhouse_questions, slug, job_id)
@@ -285,7 +379,7 @@ async def apply_greenhouse(page: Page, job: JobListing, config: AppConfig) -> bo
     if any(f["required"] and f["name"] == "cover_letter" and not f["has_text_alternative"] for f in files):
         _manual(config, job, "cover letter file required")
         return None
-    declines, stuck = greenhouse_demographics(schema)
+    declines, stuck = greenhouse_demographics(schema, profile_values(config)["gender"])
     if stuck:
         _manual(config, job, "required self-identification question with no decline option")
         return None
@@ -335,11 +429,16 @@ async def apply_greenhouse(page: Page, job: JobListing, config: AppConfig) -> bo
         answer = answers.get(field["label"])
         if not answer:
             continue
+        if field["kind"] == "checkbox_group":
+            if not await _pick_checkbox(page, field["name"], answer):
+                logger.info("Greenhouse: could not tick %r for %s", answer[:40], field["label"][:60])
+            continue
         control = page.locator(f'[id="{_GH_DOM_ID.get(field["name"], field["name"])}"]')
         if not await control.count():
             continue
-        if field["kind"] in ("select", "checkbox_group") or await control.first.get_attribute("role") == "combobox":
-            if not await _pick_combobox(page, control.first, answer):
+        if field["kind"] == "select" or await control.first.get_attribute("role") == "combobox":
+            place = field["name"] == "location"
+            if not await _pick_combobox(page, control.first, answer, first_if_no_match=place, label=field["label"]):
                 logger.info("Greenhouse: could not pick %r for %s", answer[:40], field["label"][:60])
         else:
             await control.first.fill(answer)
@@ -360,10 +459,19 @@ async def apply_greenhouse(page: Page, job: JobListing, config: AppConfig) -> bo
     if await _done_before(config, job):
         return None
     before = await _page_state(page, _GH_ERRORS)
+    submitted_at = time.time()
     await page.locator('button[type="submit"]').first.click()
     outcome = await _await_outcome(
         page, done_url=re.compile(r"/confirmation"), errors_selector=_GH_ERRORS, before=before
     )
+    if outcome == "code":
+        code = await wait_for_code(config, job.company, submitted_at)
+        before = await _page_state(page, _GH_ERRORS)
+        if code and await _enter_code(page, code):
+            await page.locator('button[type="submit"]').first.click()
+            outcome = await _await_outcome(
+                page, done_url=re.compile(r"/confirmation"), errors_selector=_GH_ERRORS, before=before
+            )
     return await _finish(page, config, job, outcome, errors_selector=_GH_ERRORS)
 
 
@@ -563,7 +671,9 @@ async def apply_ashby(page: Page, job: JobListing, config: AppConfig) -> bool | 
         row = rows.nth(index_by_label[field["label"]])
         widget = field["widget"]
         if widget == "combobox":
-            if not await _pick_combobox(page, row.locator("input[role=combobox]").first, answer):
+            place = bool(re.search(r"\b(location|city|country|located|based)\b", field["label"], re.I))
+            box = row.locator("input[role=combobox]").first
+            if not await _pick_combobox(page, box, answer, first_if_no_match=place, label=field["label"]):
                 logger.info("Ashby: could not pick %r for %s", answer[:40], field["label"][:60])
         elif widget == "yesno":
             await row.locator(f'button[data-option="{answer.strip().lower()}"]').first.click()

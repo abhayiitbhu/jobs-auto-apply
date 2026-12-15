@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any, Protocol, TypeVar
 
@@ -173,10 +174,12 @@ def pick_best_per_company(
     *,
     facts: ResumeFacts | None = None,
     one_per_company: bool | None = None,
+    per_company: int | None = None,
 ) -> tuple[list[T], list[tuple[T, T, str]]]:
     """
     Return (winners, skipped) where skipped is (job, winner, reason).
-    One opening per company — highest composite score wins.
+    Up to ``per_company`` openings per company (default ``application.company_max_per_platform``);
+    the highest composite scores win.
     """
     if not jobs:
         return [], []
@@ -189,6 +192,7 @@ def pick_best_per_company(
         skipped = [(j, j, "ineligible") for j in ineligible]
         return eligible, skipped
 
+    per_company = max(1, per_company if per_company is not None else company_cap(config))
     facts = facts or load_resume_facts(config.base_dir)
     by_company: dict[str, list[T]] = {}
     for job in jobs:
@@ -219,7 +223,7 @@ def pick_best_per_company(
 
         eligible.sort(key=lambda x: x[1].total, reverse=True)
         winner, win_fit = eligible[0]
-        winners.append(winner)
+        winners.extend(job for job, _ in eligible[:per_company])
         logger.info(
             "Selected %s @ %s (score %.1f) — %s",
             winner.title,
@@ -227,7 +231,7 @@ def pick_best_per_company(
             win_fit.total,
             win_fit.reason,
         )
-        for job, fit in eligible[1:]:
+        for job, fit in eligible[per_company:]:
             reason = f"duplicate company; picked '{winner.title}' (score {win_fit.total:.1f} vs {fit.total:.1f})"
             skipped.append((job, winner, reason))
             logger.info("Skipped %s @ %s — %s", job.title, job.company, reason)
@@ -237,6 +241,11 @@ def pick_best_per_company(
 
 # Big boards with many listings per company: apply to every fitting role there.
 NO_COMPANY_LIMIT = frozenset({"naukri", "hirist", "instahyre"})
+
+
+def company_cap(config: AppConfig) -> int:
+    """Most applies to one company on one platform (``application.company_max_per_platform``, default 1)."""
+    return max(1, int(getattr(config.application, "company_max_per_platform", 1) or 1))
 
 
 def company_limit_applies(config: AppConfig, source: str) -> bool:
@@ -251,40 +260,50 @@ def best_new_per_company(config: AppConfig, jobs: list[T]) -> list[T]:
     """
     if not config.application.one_job_per_company:
         return jobs
-    applied: dict[str, set[str]] = {}
+    cap = company_cap(config)
+    counts: dict[str, Counter[str]] = {}
     by_id: dict[str, T] = {}
     keyed = []
     for job in jobs:
         name = str(job.meta.get("client_name") or job.company)
         if company_key(name) == company_key("Unknown company"):
             name = ""  # an unread name is not a shared employer
-        if job.source not in applied:
-            applied[job.source] = load_applied_companies(config.applied_jobs_path, source=job.source)
-        if company_key(name) in applied[job.source]:
+        if job.source not in counts:
+            counts[job.source] = load_applied_company_counts(config.applied_jobs_path, source=job.source)
+        room = cap - counts[job.source][company_key(name)]
+        if room <= 0:
             continue
         by_id[job.job_id] = job
-        keyed.append(replace(job, company=name))
-    winners = {job.job_id for job in pick_best_per_company(config, keyed)[0]}
+        keyed.append((room, replace(job, company=name)))
+    winners: set[str] = set()
+    for room in {r for r, _ in keyed}:
+        group = [j for r, j in keyed if r == room]
+        winners |= {job.job_id for job in pick_best_per_company(config, group, per_company=room)[0]}
     return [job for job_id, job in by_id.items() if job_id in winners]
 
 
-def load_applied_companies(applied_jobs_path, *, source: str) -> set[str]:
-    """Companies already in the history of one platform (``source``, e.g. "naukri").
-
-    One role per company holds per platform: a company applied to on Naukri is still open on Hirist.
-    """
+def load_applied_company_counts(applied_jobs_path, *, source: str) -> Counter[str]:
+    """Applies per company in the history of one platform (``source``, e.g. "naukri")."""
     from pathlib import Path
 
     path = Path(applied_jobs_path)
     if not path.exists():
-        return set()
+        return Counter()
     payload = json.loads(path.read_text(encoding="utf-8"))
-    keys: set[str] = set()
+    counts: Counter[str] = Counter()
     for entry in payload.get("history", []):
         if entry.get("source") != source:
             continue
-        company = str(entry.get("company", ""))
-        ck = company_key(company)
+        ck = company_key(str(entry.get("company", "")))
         if ck:
-            keys.add(ck)
-    return keys
+            counts[ck] += 1
+    return counts
+
+
+def load_applied_companies(applied_jobs_path, *, source: str, cap: int = 1) -> set[str]:
+    """Companies on one platform (``source``, e.g. "naukri") with ``cap`` or more applies in the history.
+
+    The cap holds per platform: a company applied to on Naukri is still open on Hirist.
+    """
+    counts = load_applied_company_counts(applied_jobs_path, source=source)
+    return {company for company, n in counts.items() if n >= max(1, cap)}

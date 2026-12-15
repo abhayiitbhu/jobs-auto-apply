@@ -22,7 +22,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from .config import AppConfig
 from .cover_letter import strip_markdown_emphasis
 from .jd_match import jd_skip_reason, resume_jd_score, skills_in
-from .job_selection import load_applied_companies
+from .job_selection import company_cap, load_applied_companies, load_applied_company_counts
 from .page_load import goto_settled
 from .profile_data import load_resume_facts
 from .salary import salary_skip_reason
@@ -124,7 +124,8 @@ def choose_jobs(config: AppConfig, jobs: list[JobListing], score=None) -> list[J
         logger.info("Work at a Startup: weekly limit of %d used, next send %s", WEEKLY_LIMIT, _when(opens))
         return []
     score = score or (lambda jd: resume_jd_score(config, jd))
-    applied = load_applied_companies(config.applied_jobs_path, source=_KEY)
+    cap = company_cap(config)
+    applied = load_applied_companies(config.applied_jobs_path, source=_KEY, cap=cap)
     ranked = []
     for job in unknown_only(config, jobs):
         if company_key(job.company) in applied:
@@ -146,11 +147,11 @@ def choose_jobs(config: AppConfig, jobs: list[JobListing], score=None) -> list[J
             remember(config, job, f"JD match {value:.2f} below {MIN_SCORE:.2f}")
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     chosen: list[JobListing] = []
-    companies: set[str] = set()
+    companies: dict[str, int] = dict(load_applied_company_counts(config.applied_jobs_path, source=_KEY))
     for value, job in ranked:
-        if company_key(job.company) in companies:
+        if companies.get(company_key(job.company), 0) >= cap:
             continue
-        companies.add(company_key(job.company))
+        companies[company_key(job.company)] = companies.get(company_key(job.company), 0) + 1
         job.meta["jd_score"] = round(value, 3)
         chosen.append(job)
     logger.info(
