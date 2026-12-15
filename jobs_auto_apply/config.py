@@ -255,6 +255,8 @@ class LLMConfig(JsonSchemaMixin):
     # Last step (Claude, pending questions): accept a format-valid answer at or above this
     # confidence. Lower than min_confidence so fewer questions reach Telegram; 0 = accept any.
     pending_min_confidence: float = 0.8
+    # Pending questions sent to Claude per call (short-form fields only). 1 = no batching.
+    pending_batch_size: int = 20
     temperature: float = 0.05
     max_tokens: int = 256
     keep_alive: str = "30m"  # keep the model resident between calls (avoids reloads)
@@ -854,6 +856,7 @@ def _llm_config(data: dict[str, Any]) -> LLMConfig:
         verifier_enabled=bool(data.get("verifier_enabled", True)),
         pending_model=str(data.get("pending_model", "")),
         pending_min_confidence=float(data.get("pending_min_confidence", 0.8)),
+        pending_batch_size=max(1, int(data.get("pending_batch_size", 6))),
         temperature=float(data.get("temperature", 0.05)),
         max_tokens=int(data.get("max_tokens", 256)),
         keep_alive=str(data.get("keep_alive", "30m")),

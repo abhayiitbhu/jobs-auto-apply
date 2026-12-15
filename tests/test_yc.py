@@ -56,7 +56,7 @@ class YcTest(unittest.TestCase):
         self.assertEqual(listings_from_companies({"companies": [{"name": "Zip", "jobs": [intern]}]}, _config()), [])
 
     def test_too_senior(self):
-        self.assertEqual(listings_from_companies(PAYLOAD, _config(years=2)), [])
+        self.assertEqual(listings_from_companies(PAYLOAD, _config(years=0.5)), [])
 
     def test_skip_reasons(self):
         ok = {"appliedToCompany": None, "appliedJobIds": [], "locationEligible": True, "customQuestions": []}

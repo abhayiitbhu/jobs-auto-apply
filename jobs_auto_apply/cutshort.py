@@ -46,7 +46,8 @@ def listing_from_result(result: dict, config: AppConfig) -> JobListing | None:
     if (result.get("matchPreferences") or {}).get("mandatoryTests"):
         return None  # needs a skill test first
     years = config.profile.years_experience
-    if years and ((result.get("expRange") or {}).get("min") or 0) > years:
+    # Allow jobs asking up to 2 years above the candidate's own years.
+    if years and ((result.get("expRange") or {}).get("min") or 0) > years + 2:
         return None
     company = str(result.get("company") or "")
     # Agencies post under their own name; the client's name (or tagline) is in companyDetails.

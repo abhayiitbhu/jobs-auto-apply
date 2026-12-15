@@ -25,6 +25,18 @@ class SalaryGateTest(unittest.TestCase):
             with self.subTest(card):
                 self.assertIsNone(salary_skip_reason(self.config, meta={"salary": card}))
 
+    def test_weekday_pay_line_outside_jd_is_skipped(self):
+        # Weekday's pay line sits outside the scraped JD; the caller joins the page text onto it.
+        jd = "Founding engineer role building agents. " * 5
+        self.assertIsNone(salary_skip_reason(self.config, meta={}, jd=jd))
+        self.assertIn("30L", salary_skip_reason(self.config, meta={}, jd=jd + "\n8-12 LPA") or "")
+
+    def test_weekday_expected_salary_line_is_not_job_pay(self):
+        from jobs_auto_apply.weekday import pay_lines
+
+        page = "SALARY\n₹8 - 12 LPA\nExpected 45 LPA · Job up to 12 LPA\nAbout the role"
+        self.assertIn("30L", salary_skip_reason(self.config, meta={}, jd=pay_lines(page)) or "")
+
     def test_salary_in_job_description_below_minimum_is_skipped(self):
         self.assertIsNotNone(salary_skip_reason(self.config, meta={}, jd="Salary: ₹15L - ₹20L per annum"))
 

@@ -1621,6 +1621,165 @@ def generate_cover_letter_llm(
         return None
 
 
+def _screening_system(config: AppConfig, field: dict[str, Any], *, batch: bool = False) -> SystemMessage:
+    reply_fmt = (
+        "Return ONE strict JSON array only, one object per numbered question: "
+        '[{"id":1,"answer":"...","canonical":"...","confidence":0.0-1.0}, ...]. '
+        "Every object MUST carry the question's id.\n"
+        if batch
+        else 'Return strict JSON only: {"answer":"...","canonical":"...","confidence":0.0-1.0}.\n'
+    )
+    closing = (
+        'The format rules above describe each "answer" value. Reply with the JSON array only.'
+        if batch
+        else 'The format rules above describe the "answer" value. Still reply with the JSON object only, '
+        'e.g. {"answer":"4","canonical":"4","confidence":0.8}.'
+    )
+    return SystemMessage(
+        content=(
+            f"You help {config.user.name} answer job application screening questions.\n"
+            "Use ONLY the verified candidate profile below (resume_facts.yaml + application_facts). "
+            "Never invent employers, credentials, PAN, UAN, or metrics.\n"
+            "When similar prior answers are provided, prefer adapting the highest-similarity "
+            "answer that fits the current field/options — do not copy unrelated answers.\n"
+            "When pre-computed hints or RAG suggestions are provided, prefer them when they "
+            "match the profile and field format — rate confidence high only when correct.\n"
+            "The FORM FIELD block describes control kind and expected value type — "
+            "your answer MUST match that format (e.g. ctc_numeric = digits only, "
+            "single_choice = exact option label).\n"
+            f"{reply_fmt}"
+            "answer = exact option label when options are given (for form fill). "
+            "canonical = specific factual value to remember (e.g. '4' not '<6 years').\n"
+            "Confidence means probability the answer is correct for this specific field/options.\n"
+            "If unsure, lower confidence; never inflate confidence.\n"
+            f"For open-ended text answers (not options, numbers or names): {HUMAN_VOICE}\n"
+            f"{ACCURACY_RULES if config.llm.provider == 'anthropic' else LOCAL_RULES}\n"
+            f"{_field_instructions(field) if config.llm.provider != 'anthropic' else ''}\n"
+            f"{closing}"
+        )
+    )
+
+
+def _finish_decision(
+    config: AppConfig,
+    question: str,
+    field: dict[str, Any],
+    answer: str,
+    confidence: float,
+    canonical: str | None,
+) -> LLMDecision | None:
+    """Normalize and format-check one parsed model answer."""
+    # Some models write booleans for Yes/No questions.
+    answer = {"true": "Yes", "false": "No"}.get(answer.strip().lower(), answer)
+    answer = _normalize_llm_answer(answer, field)
+    if not answer:
+        # The model replied in JSON but its answer does not fit this field.
+        logger.info("LLM answer did not fit the field: %s", question[:60])
+        return None
+    # A fact in "canonical" (e.g. 4.5 on a Yes/No question) would replace the answer.
+    if answer.lower() in ("yes", "no"):
+        canonical = None
+    from .answers.format_finalize import finalize_answer_for_field
+
+    finalized = finalize_answer_for_field(question, field, config, raw_answer=answer, canonical=canonical)
+    if not finalized:
+        return None
+    fill, stored = finalized
+    logger.info("LLM answer for: %s (confidence=%.2f)", question[:60], confidence)
+    return LLMDecision(answer=fill, confidence=confidence, canonical=stored)
+
+
+def _parse_json_rows(raw: str) -> list[Any]:
+    """Parse a model reply into a list of objects: a JSON array, a lone object, or an array amid prose."""
+    text = (raw or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+    try:
+        data = json.loads(text)
+    except Exception:
+        data = None
+        decoder = json.JSONDecoder()
+        for m in re.finditer(r"[\[{]", text):
+            try:
+                data, _ = decoder.raw_decode(text[m.start() :])
+            except Exception:
+                continue
+            if isinstance(data, list | dict):
+                break
+            data = None
+    if isinstance(data, dict):
+        return [data]
+    return data if isinstance(data, list) else []
+
+
+def generate_llm_decisions_batch(
+    config: AppConfig,
+    items: list[tuple[str, dict[str, Any]]],
+) -> list[LLMDecision | None]:
+    """Answer several short-form questions in ONE Claude call (anthropic provider only).
+
+    Returns one entry per item; None where the reply lacked or botched that item, so the
+    caller can fall back to ``generate_llm_decision`` for just those.
+    """
+    out: list[LLMDecision | None] = [None] * len(items)
+    if not items or config.llm.provider != "anthropic":
+        return out
+    model = _chat_model(config, num_predict=200 * len(items) + 200)
+    if not model:
+        return out
+    from .application_questions import enrich_field_for_llm
+
+    fields = [enrich_field_for_llm(f) for _, f in items]
+    profile = _build_application_context(config)
+    blocks = []
+    for n, ((question, _), field) in enumerate(zip(items, fields), 1):
+        examples = ""
+        if config.application.rag_answer_questions:
+            try:
+                similar = retrieve_similar_answers(config, question)
+                examples = _format_similar_answers(similar) if similar else ""
+            except Exception as exc:
+                logger.debug("RAG examples unavailable for batch item: %s", exc)
+        examples_block = f"\n\n{examples}" if examples else ""
+        blocks.append(
+            f"### Question {n} (id {n}){examples_block}\n\n{_field_instructions(field)}\n\nQuestion: {question}"
+        )
+    system = _screening_system(config, fields[0], batch=True)
+    human = HumanMessage(
+        content=[
+            {"type": "text", "text": profile, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "\n\n".join(blocks) + "\n\nReply with the JSON array only."},
+        ]
+    )
+    try:
+        raw = str(getattr(model.invoke([system, human]), "content", "") or "")
+        rows = _parse_json_rows(raw)
+    except Exception as exc:
+        logger.warning("Batched LLM answer failed (%d questions): %s", len(items), exc)
+        return out
+    # Rows without ids are positional, but only when the count matches exactly.
+    if len(rows) == len(items):
+        for n, row in enumerate(rows, 1):
+            if isinstance(row, dict) and row.get("id") in (None, ""):
+                row["id"] = n
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            idx = int(row.get("id")) - 1
+            confidence = max(0.0, min(1.0, float(row.get("confidence", 0.0))))
+        except (TypeError, ValueError):
+            continue
+        answer = _strip_llm_text(str(row.get("answer", "")))
+        if not (0 <= idx < len(items)) or not answer or out[idx] is not None:
+            continue
+        canonical = _strip_llm_text(str(row.get("canonical", ""))) or None
+        try:
+            out[idx] = _finish_decision(config, items[idx][0], fields[idx], answer, confidence, canonical)
+        except Exception as exc:
+            logger.warning("Batched answer unusable for %s: %s", items[idx][0][:60], exc)
+    return out
+
+
 def generate_llm_decision(
     config: AppConfig,
     *,
@@ -1661,34 +1820,19 @@ def generate_llm_decision(
     hints_block = "".join(hint_parts)
     examples_block = f"\n\n{examples}" if examples else ""
 
-    system = SystemMessage(
-        content=(
-            f"You help {config.user.name} answer job application screening questions.\n"
-            "Use ONLY the verified candidate profile below (resume_facts.yaml + application_facts). "
-            "Never invent employers, credentials, PAN, UAN, or metrics.\n"
-            "When similar prior answers are provided, prefer adapting the highest-similarity "
-            "answer that fits the current field/options — do not copy unrelated answers.\n"
-            "When pre-computed hints or RAG suggestions are provided, prefer them when they "
-            "match the profile and field format — rate confidence high only when correct.\n"
-            "The FORM FIELD block describes control kind and expected value type — "
-            "your answer MUST match that format (e.g. ctc_numeric = digits only, "
-            "single_choice = exact option label).\n"
-            "Return strict JSON only: "
-            '{"answer":"...","canonical":"...","confidence":0.0-1.0}.\n'
-            "answer = exact option label when options are given (for form fill). "
-            "canonical = specific factual value to remember (e.g. '4' not '<6 years').\n"
-            "Confidence means probability the answer is correct for this specific field/options.\n"
-            "If unsure, lower confidence; never inflate confidence.\n"
-            f"For open-ended text answers (not options, numbers or names): {HUMAN_VOICE}\n"
-            f"{ACCURACY_RULES if config.llm.provider == 'anthropic' else LOCAL_RULES}\n"
-            f"{_field_instructions(field)}\n"
-            'The format rules above describe the "answer" value. Still reply with the JSON object only, '
-            'e.g. {"answer":"4","canonical":"4","confidence":0.8}.'
-        )
-    )
-    human = HumanMessage(content=(f"{profile}{examples_block}{hints_block}\n\nQuestion: {question}").strip())
+    system = _screening_system(config, field)
     if config.llm.provider == "anthropic":
-        human.content += "\n\nReply with the JSON object only."
+        # Stable prefix first (system + profile) so Anthropic prompt caching hits across
+        # questions; everything that varies per question follows the cache breakpoint.
+        tail = f"{examples_block}{hints_block}\n\n{_field_instructions(field)}\n\nQuestion: {question}"
+        human = HumanMessage(
+            content=[
+                {"type": "text", "text": profile, "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": f"{tail.strip()}\n\nReply with the JSON object only."},
+            ]
+        )
+    else:
+        human = HumanMessage(content=(f"{profile}{examples_block}{hints_block}\n\nQuestion: {question}").strip())
 
     try:
         with _ollama_gate(config):
@@ -1697,35 +1841,7 @@ def generate_llm_decision(
         parsed = _parse_llm_json(str(raw))
         if parsed:
             answer, confidence, canonical = parsed
-            # Some models write booleans for Yes/No questions.
-            answer = {"true": "Yes", "false": "No"}.get(answer.strip().lower(), answer)
-            answer = _normalize_llm_answer(answer, field)
-            if not answer:
-                # The model replied in JSON but its answer does not fit this field. Using the
-                # raw reply as plain text below would fill the form with the JSON itself.
-                logger.info("LLM answer did not fit the field: %s", question[:60])
-                return None
-            # A fact in "canonical" (e.g. 4.5 on a Yes/No question) would replace the answer.
-            if answer.lower() in ("yes", "no"):
-                canonical = None
-            if answer:
-                from .answers.format_finalize import finalize_answer_for_field
-
-                finalized = finalize_answer_for_field(
-                    question,
-                    field,
-                    config,
-                    raw_answer=answer,
-                    canonical=canonical,
-                )
-                if not finalized:
-                    return None
-                fill, stored = finalized
-                # Verification is deferred to the acceptance step (llm_decision_acceptable)
-                # so the verifier model is only invoked when RAG/vector did NOT already
-                # corroborate the answer — avoiding a redundant model call.
-                logger.info("LLM answer for: %s (confidence=%.2f)", question[:60], confidence)
-                return LLMDecision(answer=fill, confidence=confidence, canonical=stored)
+            return _finish_decision(config, question, field, answer, confidence, canonical)
         # Backward fallback if provider returns plain text (never a JSON reply that failed to parse)
         if str(raw).strip().startswith("{"):
             logger.info("LLM reply was unreadable JSON: %s", question[:60])

@@ -8,6 +8,7 @@ The endpoint and key come from ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -16,6 +17,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+logger = logging.getLogger("job_apply")
 _RETRY_STATUS = {408, 429, 500, 502, 503, 504, 529}
 # PAN and UAN never leave the machine; forms get them from rules, not the model.
 _ID_NUMBERS = re.compile(r"\b(?:[A-Z]{5}\d{4}[A-Z]|\d{12})\b")
@@ -23,6 +25,13 @@ _ID_NUMBERS = re.compile(r"\b(?:[A-Z]{5}\d{4}[A-Z]|\d{12})\b")
 
 def _redact(text: str) -> str:
     return _ID_NUMBERS.sub("[redacted]", text)
+
+
+def _content(content: Any) -> Any:
+    """Redact text; a list of blocks (with cache_control) passes through block by block."""
+    if isinstance(content, list):
+        return [{**b, "text": _redact(b["text"])} if b.get("type") == "text" else b for b in content]
+    return _redact(str(content))
 
 
 @dataclass
@@ -46,7 +55,7 @@ class ClaudeChat:
             "model": self.model,
             "max_tokens": self.max_tokens,
             "system": system,
-            "messages": [{"role": "user", "content": _redact(str(m.content))} for m in messages if m.type != "system"],
+            "messages": [{"role": "user", "content": _content(m.content)} for m in messages if m.type != "system"],
         }
         headers = {
             "content-type": "application/json",
@@ -70,4 +79,12 @@ class ClaudeChat:
                 if attempt == 2:
                     raise
             time.sleep(2 * (attempt + 1))
+        usage = data.get("usage") or {}
+        logger.info(
+            "Claude usage: in=%s cache_write=%s cache_read=%s out=%s",
+            usage.get("input_tokens"),
+            usage.get("cache_creation_input_tokens"),
+            usage.get("cache_read_input_tokens"),
+            usage.get("output_tokens"),
+        )
         return Reply("".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"))

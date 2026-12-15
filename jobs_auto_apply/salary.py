@@ -356,7 +356,33 @@ def _inr_token_to_lpa(amount: float, suffix: str | None, *, monthly: bool) -> fl
 _PAY_BEFORE = re.compile(r"\b(?:ctc|salary|compensation|package|pay)\b[^\n\d₹]{0,15}$", re.I)
 
 
+_INR_PERK_AFTER = re.compile(
+    r"[ \t]*(?:/[ \t]*(?:month|mo|year|yr)[ \t]*)?(?:(?!(?:salary|base|pay|ctc|compensation|ote|plus|and)\b)[a-z-]+[ \t]+){0,3}?"
+    r"(?:budgets?|allowances?|insurance|cover(?:age)?|wellness|reimburse\w*|perks?|credits?|gifts?|"
+    r"equipment|home[- ]office|learning|education|per diem|bonus(?:es)?|relocation|equity|esops?|"
+    r"grants?|rsus?|stock|options|retention|joining|referral)\b",
+    re.I,
+)
+# A perk or company sum before the figure: "ESOP worth ₹2.5L", "health insurance of ₹5L", "raised ₹2.5L".
+_INR_PERK_BEFORE = re.compile(
+    r"(?:\b(?:esops?|insurance|cover(?:age)?|bonus|budget|allowance|equity|raised|funding|revenue|mrr|arr)\b"
+    r"[^\n\d₹]{0,25})$",
+    re.I,
+)
+
+
+def _inr_is_perk(m: re.Match[str], text: str) -> bool:
+    """True when a rupee figure is a perk or company sum (insurance, ESOPs, budget), not the job's pay."""
+    if _PAY_BEFORE.search(text[max(0, m.start() - 40) : m.start()]):
+        return False
+    if _INR_PERK_AFTER.match(text, m.end()) or _REVENUE_AFTER.match(text, m.end()):
+        return True
+    return bool(_INR_PERK_BEFORE.search(text[max(0, m.start() - 40) : m.start()]))
+
+
 def _inr_range_from_match(m: re.Match[str], text: str) -> SalaryRange | None:
+    if _inr_is_perk(m, text):
+        return None
     lo_amt = _parse_amount(m.group(1))
     lo_suffix = m.group(2)
     hi_amt = _parse_amount(m.group(3)) if m.group(3) else lo_amt
@@ -444,7 +470,7 @@ def parse_salary_ranges(text: str) -> list[SalaryRange]:
         add("INR", min(lo, hi), max(lo, hi), m.group(0).strip())
 
     for m in _INR_SINGLE.finditer(text):
-        if covered(m):
+        if covered(m) or _inr_is_perk(m, text):
             continue
         val = _num(m.group(1))
         raw = m.group(0)

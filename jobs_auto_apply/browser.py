@@ -248,6 +248,8 @@ _GUARD_PORTAL_ALIASES = {
     "hirist.tech": ("hirist.com",),
     # The `ats` platform applies on all three ATS hosts.
     "greenhouse.io": ("lever.co", "ashbyhq.com"),
+    # Japan Dev hands off to the company's ATS (see japandev.APPLY) and fills it in-page.
+    "japan-dev.com": ("greenhouse.io", "lever.co", "ashbyhq.com"),
 }
 
 

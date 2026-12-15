@@ -46,6 +46,27 @@ class ClaudePendingTest(unittest.TestCase):
         self.assertIsNone(self.ask())
         self.assertEqual(len(self.seen), 1)
 
+    def test_batch_makes_one_call_and_skips_free_text(self):
+        calls = []
+
+        def batch(config, items):
+            calls.append([q for q, _ in items])
+            return [llm_answers.LLMDecision(answer="Yes", confidence=0.97, canonical=None) for _ in items]
+
+        radio = {"kind": "radio", "options": ["Yes", "No"]}
+        items = [("A?", radio), ("B?", radio), ("Essay?", {"kind": "textarea"})]
+        with mock.patch("jobs_auto_apply.llm_answers.generate_llm_decisions_batch", batch):
+            out = pending_questions._claude_pending_answers_batch(None, _Config(), items)
+        self.assertEqual(calls, [["A?", "B?"]])
+        self.assertEqual(out, {"A?": "Yes", "B?": "Yes"})
+
+    def test_batch_leaves_missing_items_for_single_fallback(self):
+        radio = {"kind": "radio", "options": ["Yes", "No"]}
+        decisions = [llm_answers.LLMDecision(answer="Yes", confidence=0.97, canonical=None), None]
+        with mock.patch("jobs_auto_apply.llm_answers.generate_llm_decisions_batch", lambda c, i: decisions):
+            out = pending_questions._claude_pending_answers_batch(None, _Config(), [("A?", radio), ("B?", radio)])
+        self.assertEqual(out, {"A?": "Yes"})
+
 
 if __name__ == "__main__":
     unittest.main()

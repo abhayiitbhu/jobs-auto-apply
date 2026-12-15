@@ -14,6 +14,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from .config import AppConfig
 from .cookies import split_name
 from .page_load import goto_settled
+from .salary import parse_salary_ranges
 from .utils import JobListing
 
 logger = logging.getLogger("job_apply")
@@ -39,6 +40,30 @@ async def _fill_if_empty(page: Page, locator, value: str) -> None:
     field = locator.first
     if not (await field.input_value()).strip():
         await field.fill(value)
+
+
+async def pay_text(page: Page) -> str:
+    """Visible job-page text above "Similar jobs". The pay line can sit outside the JD block the scraper reads."""
+    try:
+        body = await page.locator("body").inner_text()
+    except Exception:
+        return ""
+    return pay_lines(body)
+
+
+def card_salary(lines: list[str]) -> str:
+    """The job's own pay from a results card ("₹55 - 110 LPA"), or "" when the card shows none."""
+    for line in lines:
+        if parse_salary_ranges(line):
+            return line
+    return ""
+
+
+def pay_lines(body: str) -> str:
+    """The part of page text a pay line can come from: before "Similar jobs", without "Expected" lines."""
+    lines = body.split("Similar jobs")[0].splitlines()
+    # "Expected 45 LPA" is the candidate's own figure from the match panel, not the job's pay.
+    return "\n".join(line for line in lines if not re.search(r"\bexpected\b", line, re.I))[:6000]
 
 
 def _lpa(value: float) -> str:

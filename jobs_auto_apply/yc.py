@@ -179,7 +179,8 @@ def listings_from_companies(payload: dict, config: AppConfig) -> list[JobListing
                 continue
             if item.get("job_type") != "fulltime":  # the URL filters companies, not their roles
                 continue
-            if years and float(item.get("min_experience") or 0) > years:
+            # Allow jobs asking up to 2 years above the candidate's own years.
+            if years and float(item.get("min_experience") or 0) > years + 2:
                 continue
             jobs.append(
                 JobListing(

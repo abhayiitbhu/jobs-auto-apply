@@ -198,23 +198,47 @@ async def collect_job_listings(page: Page, config: AppConfig, key: str, limit: i
     pattern = filters.job_href_pattern or spec.job_href_pattern
     listings: list[JobListing] = []
     seen: set[str] = set()
+    # Weekday pages its results with a Next button (20 jobs a page), so max_pages counts pages there.
+    paged = spec.key == "weekday"
     for search_url in urls:
         try:
             await goto_settled(page, search_url)
-            await _scroll(page, max(1, filters.max_pages) * 3)
-            rows = await page.evaluate(_EXTRACT_JS, pattern)
+            pages_to_walk = max(1, filters.max_pages) if paged else 1
+            for page_no in range(pages_to_walk):
+                if page_no:
+                    next_btn = page.get_by_role("button", name=re.compile(r"^next\b", re.I)).first
+                    if await next_btn.count() == 0 or not await next_btn.is_enabled():
+                        break
+                    await next_btn.click()
+                    await page.wait_for_timeout(2000)
+                if not paged:
+                    await _scroll(page, max(1, filters.max_pages) * 3)
+                rows = await page.evaluate(_EXTRACT_JS, pattern)
+                before = len(listings)
+                for row in rows:
+                    url = urldefrag(urljoin(spec.origin, row["url"]))[0]
+                    if url in seen:
+                        continue
+                    seen.add(url)
+                    title, company = _parse_card(spec, url, row.get("lines", []), row.get("label", ""))
+                    meta = {}
+                    if spec.key == "weekday":
+                        # The card shows the job's own pay: keep it, so the gate sees it before the page opens.
+                        card_pay = weekday.card_salary(row.get("lines", []))
+                        if card_pay:
+                            meta["listed_salary"] = card_pay
+                    listings.append(
+                        JobListing(job_id=_job_id(url), title=title, company=company, url=url, source=key, meta=meta)
+                    )
+                    if limit and len(listings) >= limit:
+                        break
+                if limit and len(listings) >= limit:
+                    break
+                if paged and len(listings) == before:
+                    break  # a page with no new jobs: nothing further to walk
         except Exception as exc:
             logger.warning("%s: collect failed for %s: %s", spec.label, search_url, exc)
             continue
-        for row in rows:
-            url = urldefrag(urljoin(spec.origin, row["url"]))[0]
-            if url in seen:
-                continue
-            seen.add(url)
-            title, company = _parse_card(spec, url, row.get("lines", []), row.get("label", ""))
-            listings.append(JobListing(job_id=_job_id(url), title=title, company=company, url=url, source=key))
-            if limit and len(listings) >= limit:
-                break
         if limit and len(listings) >= limit:
             break
     logger.info("Found %d %s job listings", len(listings), spec.label)
@@ -331,7 +355,11 @@ async def apply_to_site_job(
             logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
             remember(config, job, reason)
             return None
-        reason = salary_skip_reason(config, meta=job.meta, jd=jd)
+        pay_src = jd
+        if spec.key == "weekday":
+            # The JD scrape can miss the pay line: without one, the salary gate lets the job through.
+            pay_src = f"{jd}\n{await weekday.pay_text(page)}"
+        reason = salary_skip_reason(config, meta=job.meta, jd=pay_src)
         if reason:
             logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
             remember(config, job, reason)

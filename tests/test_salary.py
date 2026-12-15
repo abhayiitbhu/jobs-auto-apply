@@ -1,6 +1,6 @@
 import unittest
 
-from jobs_auto_apply.salary import extract_salary_from_text, job_eligibility
+from jobs_auto_apply.salary import extract_salary_from_text, job_eligibility, parse_salary_ranges
 
 PAGE = (
     "Software Engineer\n₹7.2L – ₹9L • No equity\n"
@@ -158,3 +158,26 @@ class ReviewFixesSalaryTest(unittest.TestCase):
 
         (r,) = parse_salary_ranges("CTC: ₹ 12 - ₹ 18")
         self.assertEqual((r.min_value, r.max_value), (12, 18))
+
+
+class RupeePerkTest(unittest.TestCase):
+    def test_perks_and_company_sums_are_not_pay(self):
+        for text in (
+            "ESOP worth ₹2.5L",
+            "₹5L health insurance",
+            "health insurance of ₹5L",
+            "₹2.5L learning budget",
+            "Raised ₹2.5L",
+        ):
+            with self.subTest(text):
+                self.assertEqual(parse_salary_ranges(text), [])
+
+    def test_pay_next_to_perks_is_kept(self):
+        for text, top in (
+            ("Salary: ₹25L - ₹35L plus ESOPs", 35.0),
+            ("₹30L + bonus", 30.0),
+            ("Salary ₹20L and ESOP", 20.0),
+            ("CTC ₹1.8L", 1.8),
+        ):
+            with self.subTest(text):
+                self.assertEqual(max(r.max_value for r in parse_salary_ranges(text)), top)

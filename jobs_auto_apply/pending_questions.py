@@ -772,33 +772,106 @@ def _prompt_review_answer(
         click.echo("Invalid choice. Use k, e, or s.")
 
 
-def _claude_pending_answer(base_dir: Path, config: AppConfig, question: str, field: dict[str, Any]) -> str | None:
-    """One Claude call, no verifier, for a question rules, memory and Ollama left open."""
-    data = _load(base_dir, config)
-    entry = data.get("questions", {}).get(question_key(question))
-    if isinstance(entry, dict) and entry.get("claude_tried"):
-        return None
-
-    from .answers.llm_policy import effective_min_confidence
-    from .answers.validation import answer_acceptable_for_field
-    from .llm_answers import generate_llm_decision
-
+def _claude_config(config: AppConfig) -> AppConfig:
     llm = replace(config.llm, provider="anthropic", model=config.llm.pending_model, verifier_enabled=False)
     claude = replace(config, llm=llm)
     if hasattr(config, "base_dir"):
         claude.base_dir = config.base_dir  # replace() reruns __post_init__, which resets base_dir to cwd
-    decision = generate_llm_decision(claude, question=question, field=field)
+    return claude
+
+
+def _claude_already_tried(base_dir: Path, config: AppConfig, question: str) -> bool:
+    entry = _load(base_dir, config).get("questions", {}).get(question_key(question))
+    return isinstance(entry, dict) and bool(entry.get("claude_tried"))
+
+
+def _accept_claude_decision(
+    base_dir: Path,
+    config: AppConfig,
+    claude: AppConfig,
+    question: str,
+    field: dict[str, Any],
+    decision: Any,
+    *,
+    batched: bool = False,
+) -> str | None:
+    from .answers.llm_policy import effective_min_confidence
+    from .answers.validation import answer_acceptable_for_field
+
     if not decision:
         return None  # call failed: ask again next run
-    floor = min(config.llm.pending_min_confidence, effective_min_confidence(claude, question, field))
+    strict = effective_min_confidence(claude, question, field)
+    # Batched calls see less context than single calls: hold them to the full floor.
+    floor = strict if batched else min(config.llm.pending_min_confidence, strict)
     if decision.confidence >= floor and answer_acceptable_for_field(question, decision.answer, field):
         if decision.confidence < effective_min_confidence(claude, question, field):
             logger.info("Claude pending answer (confidence=%.2f): %s", decision.confidence, question[:60])
         return decision.answer
+    if batched:
+        return None  # let the single call, with RAG context, take a second look
+    data = _load(base_dir, config)
+    entry = data.get("questions", {}).get(question_key(question))
     if isinstance(entry, dict):
         entry["claude_tried"] = True  # unsure once is unsure again; don't pay twice
         _save(base_dir, data, config)
     return None
+
+
+def _claude_pending_answer(base_dir: Path, config: AppConfig, question: str, field: dict[str, Any]) -> str | None:
+    """One Claude call, no verifier, for a question rules, memory and Ollama left open."""
+    if _claude_already_tried(base_dir, config, question):
+        return None
+    from .llm_answers import generate_llm_decision
+
+    claude = _claude_config(config)
+    decision = generate_llm_decision(claude, question=question, field=field)
+    return _accept_claude_decision(base_dir, config, claude, question, field, decision)
+
+
+_BATCH_INPUT_TYPES = frozenset(
+    {"years_numeric", "ctc_numeric", "number", "single_choice", "multi_choice", "yes_no_checkbox", "date", "pincode"}
+)
+
+
+def _batchable_field(field: dict[str, Any]) -> bool:
+    """Short structured answers batch well; free text needs its own call (voice, length)."""
+    if str(field.get("kind", "")) == "textarea":
+        return False
+    if field.get("options"):
+        return True
+    # Allowlist: unknown input types (url, free text, ...) get their own single call.
+    return str(field.get("input_type", "")) in _BATCH_INPUT_TYPES
+
+
+def _claude_pending_answers_batch(
+    base_dir: Path,
+    config: AppConfig,
+    items: list[tuple[str, dict[str, Any]]],
+) -> dict[str, str]:
+    """Answer many pending questions with few Claude calls. Returns question -> accepted answer.
+
+    Items that are free text, already tried, or missing from a batch reply are left out; the
+    caller's per-question path handles them.
+    """
+    from .llm_answers import generate_llm_decisions_batch
+
+    size = max(1, config.llm.pending_batch_size)
+    todo = [(q, f) for q, f in items if _batchable_field(f) and not _claude_already_tried(base_dir, config, q)]
+    if size < 2 or len(todo) < 2:
+        return {}
+    claude = _claude_config(config)
+    answers: dict[str, str] = {}
+    for start in range(0, len(todo), size):
+        chunk = todo[start : start + size]
+        if len(chunk) < 2:
+            continue
+        for (question, field), decision in zip(chunk, generate_llm_decisions_batch(claude, chunk)):
+            if decision is None:
+                continue  # unparsed or missing: single-call fallback in the main loop
+            answer = _accept_claude_decision(base_dir, config, claude, question, field, decision, batched=True)
+            if answer:
+                answers[question] = answer
+    return answers
 
 
 def answer_pending_groups_interactive(
@@ -855,6 +928,24 @@ def answer_pending_groups_interactive(
         click.echo("  Actions: answer, (s)kip for later, (d)rop job(s), (i)gnore question forever.")
         click.echo(f"{'=' * 60}")
 
+    claude_batch: dict[str, str] = {}
+    draft_cache: dict[str, Any] = {}
+    if auto_pending and use_llm_draft and config.llm.pending_model and config.llm.pending_batch_size > 1:
+        misses: list[tuple[str, dict[str, Any]]] = []
+        pending_data = _load(base_dir, config)
+        for group in groups:
+            q = group.variants[0]
+            entry = pending_data.get("questions", {}).get(question_key(q), {})
+            fld = _field_for_pending_entry(q, entry if isinstance(entry, dict) else {}, config)
+            company = str((group.jobs[0] if group.jobs else {}).get("company", ""))
+            pre = draft_answer_for_field(config, question=q, field=fld, company=company)
+            draft_cache[q] = pre
+            if not pre.fill:
+                misses.append((q, fld))
+        claude_batch = _claude_pending_answers_batch(base_dir, config, misses)
+        if claude_batch:
+            click.echo(f"  Claude answered {len(claude_batch)} of {len(misses)} open question(s) in batched calls")
+
     answered = 0
     for index, group in enumerate(groups, 1):
         example = group.jobs[0] if group.jobs else {}
@@ -874,7 +965,7 @@ def answer_pending_groups_interactive(
         draft_source = ""
         draft = None
         if use_llm_draft:
-            draft_result = draft_answer_for_field(
+            draft_result = draft_cache.pop(primary, None) or draft_answer_for_field(
                 config,
                 question=primary,
                 field=field,
@@ -884,7 +975,7 @@ def answer_pending_groups_interactive(
             stored_canonical = draft_result.canonical or ""
             draft_source = draft_result.source
             if not draft and auto_pending and config.llm.pending_model:
-                draft = _claude_pending_answer(base_dir, config, primary, field)
+                draft = claude_batch.get(primary) or _claude_pending_answer(base_dir, config, primary, field)
                 draft_source = "claude" if draft else draft_source
 
         if auto_pending and draft:
@@ -1034,6 +1125,7 @@ def _prepare_group_question(
     skip_keyword: str,
     drop_keyword: str,
     ignore_keyword: str,
+    draft_cache: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the message + context for one pending group (shared by both flows)."""
     example = group.jobs[0] if group.jobs else {}
@@ -1051,7 +1143,7 @@ def _prepare_group_question(
     draft = None
     if use_llm_draft:
         try:
-            draft_result = draft_answer_for_field(
+            draft_result = (draft_cache or {}).pop(primary, None) or draft_answer_for_field(
                 config,
                 question=primary,
                 field=field,

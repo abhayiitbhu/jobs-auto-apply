@@ -301,6 +301,7 @@ llm:
   # each, no verifier. Needs ANTHROPIC_* in .env. "" = off.
   pending_model: ""
   pending_min_confidence: 0.8   # last step (Claude): accept valid answers at or above this; below it the question stays pending
+  pending_batch_size: 6   # short-form pending questions per Claude call (1 = one call each); long text answers stay single
   temperature: 0.05
   max_tokens: 256
   keep_alive: "30m"        # keep model loaded between calls (avoids reload latency)

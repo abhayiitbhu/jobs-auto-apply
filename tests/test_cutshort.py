@@ -33,7 +33,7 @@ class CutshortTest(unittest.TestCase):
         self.assertEqual(job.meta["listed_salary"], "Upto ₹25L / yr")
 
     def test_skips_too_senior_tests_and_hidden_client(self):
-        self.assertIsNone(listing_from_result(RESULT, _config(years=2)))
+        self.assertIsNone(listing_from_result(RESULT, _config(years=0.5)))
         tested = {**RESULT, "matchPreferences": {"mandatoryTests": ["000157"]}}
         self.assertIsNone(listing_from_result(tested, _config()))
         client = {**RESULT, "companyDetails": {"name": "Decentro"}}
