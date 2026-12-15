@@ -328,6 +328,14 @@ _HIRIST_DOM_HELPERS = """
   }
 
   function questionLabelForRadio(radio) {
+    // The radio's own question block names it. Climbing further for a line with "?" would
+    // take the next question's text when this one has no "?" ("Do you have UAN number…").
+    const own = radio.closest(
+      ".screening-question-container, .yes-no-answer-question-container, "
+      + ".single-answer-question-container, .multi-answer-question-container"
+    );
+    const ownLabel = own ? explicitQuestionLabel(own) : "";
+    if (ownLabel) return ownLabel;
     let node = radio.parentElement;
     for (let depth = 0; depth < 14; depth++) {
       if (!node) break;
@@ -1289,9 +1297,13 @@ async def _playwright_fill_one_hirist_box(
     ):
         kind = "checkbox_group"
 
-    if choice_in_dom and (kind == "radio" or _YES_NO_QUESTION.search(label)):
-        if not has_radios and has_checks:
-            kind = "checkbox_group"
+    # Hirist draws some pick-one questions (year ranges) as checkboxes: tick exactly one box.
+    single_choice = kind == "radio" and has_checks and not has_radios
+    if single_choice:
+        kind = "checkbox_group"
+        answer = _coerce_hirist_radio_answer(label, answer, options, config)
+
+    if has_radios and (kind == "radio" or _YES_NO_QUESTION.search(label)):
         answer = _coerce_hirist_radio_answer(label, answer, options or ["Yes", "No"], config)
         want = answer.strip().lower()
 
@@ -1421,7 +1433,9 @@ async def _playwright_fill_one_hirist_box(
             if chip_opts:
                 answer = _coerce_hirist_chip_answer(label, answer, chip_opts, config)
         want = answer.strip().lower()
-        is_single_select = _CCTC_LABEL.search(label) or _ECTC_LABEL.search(label) or _looks_like_np_question(label)
+        is_single_select = (
+            single_choice or _CCTC_LABEL.search(label) or _ECTC_LABEL.search(label) or _looks_like_np_question(label)
+        )
 
         async def _checkbox_checked() -> bool:
             try:

@@ -664,6 +664,26 @@ def save_answer(
 
         answers[key] = entry
 
+        own = question_key(primary)
+        if not keep_prev and key != own and not key.startswith("unique:") and source in TRUSTED_SOURCES:
+            # A group entry is overwritten by the next wording's answer; keep this one's too, so a
+            # person is not asked the same question again (answers.guard._exact_key reads it).
+            answers[own] = {
+                "question": primary,
+                "answer": answer,
+                "source": source,
+                "company": company,
+                "job_title": job_title,
+                "updated_at": entry["updated_at"],
+                "examples": [primary],
+            }
+            if reviewed is not None:
+                answers[own]["reviewed"] = reviewed and not needs_review
+            if needs_review:
+                answers[own].update(needs_review=True, reviewed=False)
+
+    from .guard import TRUSTED_SOURCES
+
     mutate_memory(base_dir, _apply, config)
 
 

@@ -9,8 +9,10 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ..apply_runner import ApplyBatchStopped, run_apply_batch
+from ..company_budget import release, try_claim
 from ..config import AppConfig
 from ..limits import apply_cap
+from ..skip_ledger import known_skips, remember, remember_key
 from ..utils import JobListing, job_key, save_applied_job
 from . import ui
 from .auth import INSTAHYRE_OPPORTUNITIES
@@ -29,7 +31,6 @@ from .search import (
     employer_rows,
     job_id_from_card,
     parse_company_title,
-    view_buttons,
 )
 
 logger = logging.getLogger("job_apply")
@@ -249,6 +250,10 @@ def _job_name_key(company: str, title: str) -> str:
     return re.sub(r"[^a-z0-9]", "", f"{company} {title}".lower())
 
 
+# Feed rows have no job id, so ledger entries for them are keyed by company + title.
+_ROW_PREFIX = "instahyre-row:"
+
+
 class _FeedStopped(ApplyBatchStopped):
     """Daily cap / block hit mid-feed; carries applies made before stopping."""
 
@@ -286,7 +291,20 @@ async def _apply_chain_from_view(
             stuck += 1
         else:
             panel = await _read_panel(page)
-            reason = await asyncio.to_thread(gate.skip_reason, panel)
+            name_key = _job_name_key(panel.company, panel.title)
+            if name_key in skipped:  # rejected before: step past without judging it again
+                if await _advance_to_next_job(page, config):
+                    stuck = 0
+                    continue
+                reason = "rejected earlier"
+            else:
+                reason = await asyncio.to_thread(gate.skip_reason, panel)
+                if reason and name_key:
+                    remember_key(config, _ROW_PREFIX + name_key, reason)
+            claim = None
+            if not reason and not config.application.dry_run:
+                claim, budget = try_claim(config, source="instahyre", company=panel.company, title=panel.title)
+                reason = f"company budget: {budget}" if budget else ""
             if reason:
                 skipped.add(_job_name_key(panel.company, panel.title))
                 logger.info("Skipping Instahyre job: %s @ %s — %s", panel.title, panel.company or "?", reason)
@@ -310,6 +328,8 @@ async def _apply_chain_from_view(
                         await raise_if_blocked(page, "instahyre")
                 except ApplyBatchStopped as exc:
                     raise _FeedStopped(exc, applied) from exc
+                finally:
+                    release(claim)
                 if ok:
                     record_applied(config, "instahyre")
                     applied += 1
@@ -433,7 +453,7 @@ async def apply_from_feeds(
 ) -> int:
     total = 0
     gate = RelevanceGate(config)
-    skipped: set[str] = set()
+    skipped = {key.removeprefix(_ROW_PREFIX) for key in known_skips(config) if key.startswith(_ROW_PREFIX)}
     for spec in feeds_from_config(
         search_urls=search_urls,
         feed_dicts=feed_dicts,
@@ -481,6 +501,7 @@ async def apply_to_job(
     if not job.meta.get("approved"):
         reason = await asyncio.to_thread(RelevanceGate(config).skip_reason, await _read_panel(page))
     if reason:
+        remember(config, job, reason)
         logger.info("Skipping Instahyre job: %s — %s", job.title, reason)
         return None
 

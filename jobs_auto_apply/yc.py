@@ -26,6 +26,7 @@ from .job_selection import load_applied_companies
 from .page_load import goto_settled
 from .profile_data import load_resume_facts
 from .salary import salary_skip_reason
+from .skip_ledger import remember, unknown_only
 from .utils import JobListing, company_key, job_key, save_applied_job, should_skip_company
 
 logger = logging.getLogger("job_apply")
@@ -123,18 +124,26 @@ def choose_jobs(config: AppConfig, jobs: list[JobListing], score=None) -> list[J
         logger.info("Work at a Startup: weekly limit of %d used, next send %s", WEEKLY_LIMIT, _when(opens))
         return []
     score = score or (lambda jd: resume_jd_score(config, jd))
-    applied = load_applied_companies(config.applied_jobs_path)
+    applied = load_applied_companies(config.applied_jobs_path, source=_KEY)
     ranked = []
-    for job in jobs:
-        if company_key(job.company) in applied or salary_skip_reason(config, meta=job.meta, jd=job.description):
+    for job in unknown_only(config, jobs):
+        if company_key(job.company) in applied:
+            continue
+        reason = salary_skip_reason(config, meta=job.meta, jd=job.description)
+        if reason:
+            remember(config, job, reason)
             continue
         try:
             value = score(job.description)
         except Exception as exc:
             logger.warning("JD match unavailable for %s @ %s: %s", job.title, job.company, exc)
             continue
-        if value is not None and value >= MIN_SCORE:
+        if value is None:
+            continue
+        if value >= MIN_SCORE:
             ranked.append((value, job))
+        else:
+            remember(config, job, f"JD match {value:.2f} below {MIN_SCORE:.2f}")
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     chosen: list[JobListing] = []
     companies: set[str] = set()
@@ -261,12 +270,13 @@ async def apply_to_job(page: Page, _context: BrowserContext | None, job: JobList
         return None  # this week's sends are used; the remaining picks were spares
     approved = bool(job.meta.get("approved")) or "jd_score" in job.meta  # ranked already
     reason = salary_skip_reason(config, meta=job.meta, jd=job.description) or await asyncio.to_thread(
-        jd_skip_reason, config, job.title, job.description, approved=approved
+        jd_skip_reason, config, job.title, job.description, approved=approved, meta=job.meta
     )
     if not reason:
         await goto_settled(page, job.url)
         reason = skip_reason(await page.evaluate(_PROPS_JS), job.job_id)
     if reason:
+        remember(config, job, reason)
         logger.info("Skipping Work at a Startup job: %s @ %s — %s", job.title, job.company, reason)
         return None
 

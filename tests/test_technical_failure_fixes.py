@@ -26,7 +26,11 @@ class SuccessfulApplyTest(unittest.TestCase):
             base = Path(tmp)
             record_technical_failure(base, job_key="hirist:abc", source="hirist", title="t", reason="r")
             job = SimpleNamespace(source="hirist", job_id="abc", title="t", company="c", url="u")
-            config = SimpleNamespace(base_dir=base)
+            config = SimpleNamespace(
+                base_dir=base,
+                application=SimpleNamespace(company_max_per_window=0),
+                applied_jobs_path=base / "applied_jobs.json",
+            )
             with (
                 patch.object(pacing, "pace_before_apply", _noop),
                 patch.object(pacing, "record_applied"),

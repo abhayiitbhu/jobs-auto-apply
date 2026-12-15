@@ -18,20 +18,26 @@ def _title_patterns(
     *,
     skip_patterns: list[str] | None = None,
 ) -> list[re.Pattern[str]]:
+    patterns = compile_patterns(skip_patterns, "skip_role_patterns")
+    for kw in keywords:
+        text = kw.strip()
+        if not text:
+            continue
+        patterns.append(re.compile(_keyword_regex(text), re.I))
+    return patterns
+
+
+def compile_patterns(raw_patterns: list[str] | None, setting: str) -> list[re.Pattern[str]]:
+    """Compile raw case-insensitive regexes; an invalid one is logged and ignored."""
     patterns: list[re.Pattern[str]] = []
-    for raw in skip_patterns or []:
+    for raw in raw_patterns or []:
         text = (raw or "").strip()
         if not text:
             continue
         try:
             patterns.append(re.compile(text, re.I))
         except re.error as exc:
-            logger.warning("Ignoring invalid skip_role_patterns regex %r: %s", raw, exc)
-    for kw in keywords:
-        text = kw.strip()
-        if not text:
-            continue
-        patterns.append(re.compile(_keyword_regex(text), re.I))
+            logger.warning("Ignoring invalid %s regex %r: %s", setting, raw, exc)
     return patterns
 
 
@@ -60,6 +66,7 @@ def role_filter_kwargs(profile) -> dict[str, object]:
         "skip_patterns": profile.skip_role_patterns,
         "require_keywords": profile.require_role_keywords,
         "block_keywords": profile.block_role_keywords,
+        "block_patterns": profile.block_role_patterns,
     }
 
 
@@ -80,6 +87,7 @@ def should_skip_role(
     skip_patterns: list[str] | None = None,
     require_keywords: list[str] | None = None,
     block_keywords: list[str] | None = None,
+    block_patterns: list[str] | None = None,
     jd: str = "",
 ) -> tuple[bool, str]:
     """Return (skip, reason).
@@ -96,6 +104,8 @@ def should_skip_role(
     block_re = _keep_regex(block_keywords)
     if block_re and block_re.search(title):
         return True, f"blocked keyword: {title!r}"
+    if any(p.search(title) for p in compile_patterns(block_patterns, "block_role_patterns")):
+        return True, f"blocked pattern: {title!r}"
 
     keep_re = _keep_regex(keep_keywords)
 
@@ -176,8 +186,9 @@ def filter_skipped_roles(
     skip_patterns: list[str] | None = None,
     require_keywords: list[str] | None = None,
     block_keywords: list[str] | None = None,
+    block_patterns: list[str] | None = None,
 ) -> list[JobListing]:
-    if not keywords and not skip_patterns and not require_keywords and not block_keywords:
+    if not keywords and not skip_patterns and not require_keywords and not block_keywords and not block_patterns:
         return jobs
     kept: list[JobListing] = []
     for job in jobs:
@@ -188,6 +199,7 @@ def filter_skipped_roles(
             skip_patterns=skip_patterns,
             require_keywords=require_keywords,
             block_keywords=block_keywords,
+            block_patterns=block_patterns,
             jd=job.description,
         )
         if skip:
@@ -205,6 +217,7 @@ def auto_reject_skipped_roles(
     skip_patterns: list[str] | None = None,
     require_keywords: list[str] | None = None,
     block_keywords: list[str] | None = None,
+    block_patterns: list[str] | None = None,
 ) -> int:
     """Mark pending review items as rejected when they match skip rules. Returns count rejected."""
     count = 0
@@ -218,6 +231,7 @@ def auto_reject_skipped_roles(
             skip_patterns=skip_patterns,
             require_keywords=require_keywords,
             block_keywords=block_keywords,
+            block_patterns=block_patterns,
             jd=getattr(item, "jd_excerpt", "") or "",
         )
         if skip:

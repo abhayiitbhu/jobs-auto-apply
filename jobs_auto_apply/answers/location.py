@@ -75,7 +75,17 @@ def _is_relocation_yesno_question(label: str) -> bool:
     )
 
 
+# "Are you currently located in Mumbai?" asks Yes or No, not for a city.
+_LOCATION_YESNO = re.compile(
+    r"\b(?:are|do|will|would)\s+you\s+(?:currently\s+|presently\s+|now\s+)?"
+    r"(?:located|based|residing|reside|staying|stay|living|live|in)\b",
+    re.I,
+)
+
+
 def _is_location_value_question(label: str) -> bool:
+    if _LOCATION_YESNO.search(label) and not re.search(r"\b(?:which|where|what|mention|specify)\b", label, re.I):
+        return False
     gid = classify_question(label)
     if gid == "current_location":
         return True
@@ -145,7 +155,7 @@ def _location_like_answer_fits(label: str, answer: str, field: dict[str, Any] | 
         lower,
     ):
         return False
-    if _is_relocation_yesno_question(label):
+    if _is_relocation_yesno_question(label) or not _is_location_value_question(label):
         return bool(re.match(r"^(yes|no)\b", lower)) or lower in ("yes", "no")
     if field:
         options = [str(o).strip() for o in field.get("options", []) if str(o).strip()]

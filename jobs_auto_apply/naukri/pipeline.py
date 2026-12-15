@@ -97,7 +97,7 @@ async def run_naukri_pipeline(
                         break
                     continue
 
-                applied_ids = load_applied_jobs(config.applied_jobs_path)
+                applied_ids = load_applied_jobs(config.applied_jobs_path, base_dir=config.base_dir)
                 pending = filter_pending_jobs(jobs, applied_ids, config.application.max_jobs_per_run, config)
                 if config.application.dry_run:
                     for job in pending:

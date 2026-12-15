@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..config import AppConfig
-from ..llm_answers import _MIN_RAG_FOR_LLM, SimilarAnswer, retrieve_similar_answers
+from ..llm_answers import SimilarAnswer, rag_example_limit, retrieve_similar_answers
 from ..question_groups import classify_question
 from .config_answers import authoritative_config_answer
 from .fields import enrich_field_for_llm
@@ -76,17 +76,29 @@ def collect_free_tier_context(
                 ctx.rag_auto = finalized
 
     if config.llm.use_faiss_memory:
-        k = max(config.llm.rag_top_k, _MIN_RAG_FOR_LLM)
-        similar = retrieve_similar_answers(config, question, k=k)
-        # For `unique:` questions there is no shared semantic group, so a lexically
-        # similar past answer (e.g. another question that merely mentions the same
-        # company/skill) is not a real precedent. Surfacing it as an LLM hint causes
-        # the model to copy a topically-related but wrong answer. Restrict hints to
-        # the exact same group so unique questions only see truly matching precedents.
-        if classify_question(question).startswith("unique:"):
-            current_group = classify_question(question)
-            similar = [item for item in similar if classify_question(item.question) == current_group]
-        ctx.similar_answers = similar
+        ctx.similar_answers = similar_answers_for_question(config, question)
         ctx.vector_best = _best_similar_match(config, question, ctx.similar_answers, require_same_group=True)
 
     return ctx
+
+
+def similar_answers_for_question(
+    config: AppConfig,
+    question: str,
+    *,
+    exclude: frozenset[str] = frozenset(),
+) -> list[SimilarAnswer]:
+    """Similar past answers shown to the model; ``exclude`` lists lowercased questions to leave out."""
+    limit = rag_example_limit(config)
+    similar = retrieve_similar_answers(config, question, k=limit + 5 if exclude else limit)
+    if exclude:
+        similar = [item for item in similar if " ".join(item.question.lower().split()) not in exclude]
+    # For `unique:` questions there is no shared semantic group, so a lexically
+    # similar past answer (e.g. another question that merely mentions the same
+    # company/skill) is not a real precedent. Surfacing it as an LLM hint causes
+    # the model to copy a topically-related but wrong answer. Restrict hints to
+    # the exact same group so unique questions only see truly matching precedents.
+    current_group = classify_question(question)
+    if current_group.startswith("unique:"):
+        similar = [item for item in similar if classify_question(item.question) == current_group]
+    return similar[:limit]

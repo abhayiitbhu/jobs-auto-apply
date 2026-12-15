@@ -12,26 +12,30 @@ from urllib.parse import urldefrag, urljoin, urlparse
 from playwright.async_api import BrowserContext, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from .. import cutshort, yc
+from .. import cutshort, japandev, yc
 from ..apply_runner import run_apply_batch
+from ..ats import platform as ats_platform
 from ..config import AppConfig, SiteFiltersConfig
 from ..cookies import inject_cookies as _inject
 from ..jd import extract_job_description
 from ..jd_match import jd_skip_reason
-from ..job_selection import best_new_per_company
+from ..job_selection import best_new_per_company, load_applied_companies
 from ..page_load import goto_settled
 from ..salary import salary_skip_reason
 from ..site_form import apply_on_site_form
-from ..utils import JobListing, job_key, save_applied_job
+from ..skip_ledger import remember, unknown_only
+from ..technical_failures import clear_technical_failure
+from ..utils import JobListing, company_key, job_key, save_applied_job
 from .registry import SITES, SiteSpec
 
 logger = logging.getLogger("job_apply")
 
 # Sites with their own module: full job text arrives with the listing.
-_OWN_MODULES = {"cutshort": cutshort, "workatastartup": yc}
+_OWN_MODULES = {"cutshort": cutshort, "workatastartup": yc, "ats": ats_platform}
 
 _LOGIN_RE = re.compile(r"^\s*(log\s*in|sign\s*in|login)\s*$", re.I)
 _APPLY_RE = re.compile(r"apply|view job|company (website|site)|visit", re.I)
+_CTA_RE = re.compile(r"^(apply( now)?|view( job| details)?|details|(read|see|learn) more|more)\b", re.I)
 _EXTRACT_JS = """
 (pattern) => {
   const re = new RegExp(pattern, "i");
@@ -48,7 +52,11 @@ _EXTRACT_JS = """
     const root = a.closest("article, li, [class*=card], [class*=Card], [class*=job], [class*=Job]") || a;
     const lines = (root.innerText || a.innerText || "")
       .split("\\n").map((s) => s.trim()).filter(Boolean);
-    out.push({ url: u.origin + u.pathname, lines: lines.slice(0, 6) });
+    // The link's own name: visible text, else its aria-label (empty overlay links),
+    // else its hidden text (collapsed rows). A card can hold a company and many jobs.
+    const label = (a.innerText || a.getAttribute("aria-label") || a.textContent || "")
+      .split("\\n").map((s) => s.trim()).filter(Boolean)[0] || "";
+    out.push({ url: u.origin + u.pathname, lines: lines.slice(0, 6), label });
   }
   return out;
 }
@@ -112,9 +120,15 @@ def _job_id(url: str) -> str:
     return hashlib.sha1(url.encode()).hexdigest()[:16]
 
 
-def _parse_card(spec: SiteSpec, url: str, lines: list[str]) -> tuple[str, str]:
-    title = lines[0] if lines else ""
-    company = lines[1] if len(lines) > 1 else ""
+def _parse_card(spec: SiteSpec, url: str, lines: list[str], label: str = "") -> tuple[str, str]:
+    label = " ".join(label.split())
+    if len(label) > 2 and not _CTA_RE.match(label):
+        # The link names the job; the card's first other line is the company.
+        title = label
+        company = next((line for line in lines if line != label and not _CTA_RE.match(line)), "")
+    else:
+        title = lines[0] if lines else ""
+        company = lines[1] if len(lines) > 1 else ""
     if not title:
         slug = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
         title = re.sub(r"[-_]+", " ", slug).strip().title()
@@ -176,7 +190,7 @@ async def collect_job_listings(page: Page, config: AppConfig, key: str, limit: i
             if url in seen:
                 continue
             seen.add(url)
-            title, company = _parse_card(spec, url, row.get("lines", []))
+            title, company = _parse_card(spec, url, row.get("lines", []), row.get("label", ""))
             listings.append(JobListing(job_id=_job_id(url), title=title, company=company, url=url, source=key))
             if limit and len(listings) >= limit:
                 break
@@ -223,35 +237,87 @@ async def resolve_apply_target(page: Page, context: BrowserContext, spec: SiteSp
     return job.url
 
 
+def _company_already_applied(config: AppConfig, spec: SiteSpec, job: JobListing) -> bool:
+    """One role per company on this board: an employer applied to here before is not applied to again.
+
+    Jobs go one at a time and each apply is saved at once, so this also holds within a batch.
+    """
+    if not config.application.one_job_per_company:
+        return False
+    if not job.company or job.company == spec.label:
+        return False  # the board's own name stands in when a card names no employer
+    return company_key(job.company) in load_applied_companies(config.applied_jobs_path, source=spec.key)
+
+
+_TOKYODEV_BLOCKERS = re.compile(r"Japan residents only|(?:Conversational|Business|Fluent|Native) Japanese", re.I)
+
+
+def tokyodev_skip_reason(page_text: str) -> str:
+    """Why this candidate (in India, no Japanese) cannot take the job, from the tags above the description."""
+    found = _TOKYODEV_BLOCKERS.search(page_text.split("About the position")[0])
+    return f"TokyoDev: {found.group(0)}" if found else ""
+
+
 async def apply_to_site_job(
     page: Page, context: BrowserContext, job: JobListing, config: AppConfig, spec: SiteSpec
 ) -> bool | None:
+    if spec.kind != "talent" and _company_already_applied(config, spec, job):
+        logger.info("Skipping %s job: %s @ %s — already applied to this company", spec.label, job.title, job.company)
+        return None
+    data = None
     if spec.kind == "talent":
         # A general talent-network form: there is no job description to score.
         target = job.url
     else:
         target = job.external_url
         jd = ""
-        if not (target and _is_offsite(target, spec.origin)):
+        if spec.key == "japandev":
             await goto_settled(page, job.url)
+            data = japandev.job_data(await page.content(), job.url)
+        if data:
+            # The job data names the apply link, so the page's own buttons are not followed.
+            reason = japandev.skip_reason(data)
+            if reason:
+                logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
+                remember(config, job, reason)
+                return None
+            jd = await extract_job_description(page)
+            target = job.url
+        elif not (target and _is_offsite(target, spec.origin)):
+            await goto_settled(page, job.url)
+            if spec.key == "tokyodev":
+                reason = tokyodev_skip_reason(await page.locator("body").inner_text())
+                if reason:
+                    logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
+                    remember(config, job, reason)
+                    clear_technical_failure(config.base_dir, job_key(spec.key, job.job_id))
+                    return None
             # Read now: the Apply control may navigate this tab to the form.
             jd = await extract_job_description(page)
             target = target or await resolve_apply_target(page, context, spec, job)
         if _is_offsite(target, spec.origin):
+            remember(config, job, "external apply link")
             logger.info("Skip external apply link (%s): %s @ %s", urlparse(target).netloc, job.title, job.company)
             return None
-        reason = await asyncio.to_thread(jd_skip_reason, config, job.title, jd, approved=bool(job.meta.get("approved")))
+        reason = await asyncio.to_thread(
+            jd_skip_reason, config, job.title, jd, approved=bool(job.meta.get("approved")), meta=job.meta
+        )
         if reason:
             logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
+            remember(config, job, reason)
             return None
         reason = salary_skip_reason(config, meta=job.meta, jd=jd)
         if reason:
             logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
+            remember(config, job, reason)
             return None
 
     if config.application.dry_run:
         logger.info("[DRY RUN] Would apply via %s for %s @ %s", target, job.title, job.company)
         return None
+
+    if spec.key == "japandev" and data:
+        return await japandev.apply(page, job, config, data, jd)
 
     submitted = await apply_on_site_form(page, job=job, config=config, url=target, require_form=spec.require_form)
     if not submitted:
@@ -267,12 +333,15 @@ async def apply_to_site_job(
 
 
 def _eligible_best(config: AppConfig, jobs: list[JobListing]) -> list[JobListing]:
-    eligible = [
-        job
-        for job in jobs
-        if not salary_skip_reason(config, meta=job.meta, jd=job.description)
-        and not jd_skip_reason(config, job.title, job.description, approved=bool(job.meta.get("approved")))
-    ]
+    eligible = []
+    for job in unknown_only(config, jobs):
+        reason = salary_skip_reason(config, meta=job.meta, jd=job.description) or jd_skip_reason(
+            config, job.title, job.description, approved=bool(job.meta.get("approved")), meta=job.meta
+        )
+        if reason:
+            remember(config, job, reason)
+        else:
+            eligible.append(job)
     return best_new_per_company(config, eligible)
 
 
@@ -288,6 +357,9 @@ def make_apply_batch(key: str):
         if key == "workatastartup":
             # 5 sends a week: rank every listing and spend them on the best fits only.
             jobs = await asyncio.to_thread(yc.choose_jobs, config, jobs)
+        elif key == "ats":
+            # Daily cap: rank by resume match and spend it on the best fits first.
+            jobs = await asyncio.to_thread(ats_platform.choose_jobs, config, jobs)
         elif key in _OWN_MODULES:
             # Gate before choosing, so a company's best role is one that can actually be applied to.
             jobs = await asyncio.to_thread(_eligible_best, config, jobs)

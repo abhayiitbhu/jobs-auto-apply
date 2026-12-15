@@ -158,14 +158,23 @@ def reconcile_applied_jobs(path: Path) -> int:
         return removed_applied
 
 
-def load_applied_jobs(path: Path, *, include_deferred: bool = True) -> set[str]:
+def _stuck_keys(applied_path: Path, base_dir: Path | None) -> set[str]:
+    """Jobs that keep failing (base_dir/data/technical_failures.json)."""
+    from .technical_failures import stuck_job_keys
+
+    # Without base_dir, assume the default layout: base_dir/data/applied_jobs.json.
+    return stuck_job_keys(base_dir if base_dir is not None else applied_path.parent.parent)
+
+
+def load_applied_jobs(path: Path, *, include_deferred: bool = True, base_dir: Path | None = None) -> set[str]:
+    """Job keys a run must skip. ``include_deferred`` adds deferred jobs and ones that keep failing."""
     if not path.exists():
-        return set()
+        return _stuck_keys(path, base_dir) if include_deferred else set()
     payload = _load_applied_payload(path)
     history = payload["history"]
     if history:
         if include_deferred:
-            return _blocking_job_keys_from_history(history)
+            return _blocking_job_keys_from_history(history) | _stuck_keys(path, base_dir)
         return _confirmed_job_keys_from_history(history) | _abandoned_job_keys_from_history(history)
     # Legacy files without history — fall back to applied list.
     legacy = payload.get("applied") or []
@@ -207,6 +216,16 @@ def save_applied_job(
 
         payload["applied"] = sorted(_blocking_job_keys_from_history(payload["history"]))
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    from .company_budget import note_applied
+
+    note_applied(
+        path,
+        job_key=key,
+        source=str(meta.get("source", "")),
+        company=str(meta.get("company", "")),
+        title=str(meta.get("title", "")),
+    )
 
 
 def record_deferred_apply(

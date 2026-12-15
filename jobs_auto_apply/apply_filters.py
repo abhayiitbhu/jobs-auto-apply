@@ -8,6 +8,7 @@ from .config import AppConfig
 from .limits import apply_cap
 from .role_filter import filter_no_experience_roles, filter_skipped_roles, role_filter_kwargs
 from .run_issues import run_attempted_job_keys
+from .skip_ledger import known_skips
 from .utils import JobListing, filter_skipped_companies, job_key
 
 logger = logging.getLogger("job_apply")
@@ -47,6 +48,8 @@ def filter_pending_jobs(
     attempted_this_run = run_attempted_job_keys()
     skipped_attempted = 0
     skipped_applied = 0
+    skipped_before = 0
+    rejected = known_skips(config)
     filtered = filter_skipped_roles(
         filter_skipped_companies(jobs, config.profile.skip_companies),
         **role_filter_kwargs(config.profile),
@@ -61,6 +64,9 @@ def filter_pending_jobs(
         if key in applied_ids:
             skipped_applied += 1
             continue
+        if key in rejected and not job.meta.get("approved"):
+            skipped_before += 1
+            continue
         if key in attempted_this_run:
             skipped_attempted += 1
             continue
@@ -73,6 +79,8 @@ def filter_pending_jobs(
             "Skipped %d job(s) already applied or deferred this run",
             skipped_applied,
         )
+    if skipped_before:
+        logger.info("Skipped %d job(s) already rejected under the same rules (skip ledger)", skipped_before)
     if skipped_attempted:
         logger.info(
             "Skipped %d job(s) already attempted this run",

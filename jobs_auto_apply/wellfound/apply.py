@@ -16,7 +16,9 @@ from ..jd_match import jd_skip_reason
 from ..page_load import goto_settled, prepare_interactive_page
 from ..pending_questions import queue_unanswered
 from ..resume_upload import upload_resume
-from ..salary import is_job_salary_eligible, job_eligibility
+from ..salary import floors_from_config, is_job_salary_eligible, is_location_blocked, job_eligibility
+from ..skip_ledger import remember
+from ..technical_failures import clear_technical_failure
 from ..utils import JobListing, defer_job_for_run, job_key, record_abandoned_apply, save_applied_job
 from .company import (
     extract_wellfound_company,
@@ -31,6 +33,7 @@ from .guard import (
     resolve_post_submit,
 )
 from .modal import (
+    choose_relocation,
     click_apply,
     close_apply_modal,
     extract_wellfound_job_page,
@@ -71,6 +74,17 @@ def _record_location_blocked(config: AppConfig, job: JobListing) -> None:
         },
         reason="location blocked",
     )
+
+
+async def _skip_if_location_blocked(page: Page, config: AppConfig, job: JobListing) -> bool:
+    """True, and remembered for good, when the modal refuses the profile's location."""
+    body = await page.locator("body").inner_text()
+    if not (is_location_blocked(body) or "does not support the locations on your profile" in body):
+        return False
+    _record_location_blocked(config, job)
+    clear_technical_failure(config.base_dir, job_key("wellfound", job.job_id))
+    logger.info("Skipping location-blocked: %s @ %s", job.title, job.company)
+    return True
 
 
 async def _skip_if_external(page: Page, config: AppConfig, job: JobListing) -> bool:
@@ -164,7 +178,7 @@ async def _resolve_and_fill_questions(
 
 async def _enrich_wellfound_job_on_page(page: Page, job: JobListing, config: AppConfig) -> None:
     min_lpa = config.application.min_inr_salary_lpa
-    info = await extract_wellfound_job_page(page, min_inr_lpa=min_lpa)
+    info = await extract_wellfound_job_page(page, min_inr_lpa=min_lpa, floors=floors_from_config(config), meta=job.meta)
     jd = info.jd
     modal_text = info.modal_text
     # Prefer the structured company name from __NEXT_DATA__; fall back to DOM scrape.
@@ -194,6 +208,7 @@ async def _enrich_wellfound_job_on_page(page: Page, job: JobListing, config: App
             meta=job.meta,
             modal=modal_text,
             min_inr_lpa=min_lpa,
+            floors=floors_from_config(config),
         )
     )
 
@@ -230,12 +245,14 @@ async def process_wellfound_job(
         **role_filter_kwargs(config.profile),
     )
     if skip_role:
+        remember(config, job, role_reason)
         logger.info("%sSkipping role: %s — %s", prefix, job.title, role_reason)
         return None
 
     if job.meta.get("eligible_to_apply") is False:
         if config.application.skip_location_blocked and job.meta.get("location_blocked"):
             _record_location_blocked(config, job)
+        remember(config, job, job.meta.get("block_reason") or "ineligible")
         logger.info(
             "%sSkipping ineligible: %s — %s",
             prefix,
@@ -248,7 +265,9 @@ async def process_wellfound_job(
         jd=job.description,
         meta=job.meta,
         min_inr_lpa=min_lpa,
+        floors=floors_from_config(config),
     ):
+        remember(config, job, "salary below floor")
         logger.info(
             "%sSkipping salary-ineligible: %s @ %s — %s",
             prefix,
@@ -258,8 +277,9 @@ async def process_wellfound_job(
         )
         return None
 
-    reason = await asyncio.to_thread(jd_skip_reason, config, job.title, job.description)
+    reason = await asyncio.to_thread(jd_skip_reason, config, job.title, job.description, meta=job.meta)
     if reason:
+        remember(config, job, reason)
         logger.info("%sSkipping: %s — %s", prefix, job.title, reason)
         return None
 
@@ -278,7 +298,7 @@ async def process_wellfound_job(
 
     await _raise_if_application_limit(page)
 
-    info = await inspect_apply_modal(page, min_inr_lpa=min_lpa)
+    info = await inspect_apply_modal(page, min_inr_lpa=min_lpa, floors=floors_from_config(config), meta=job.meta)
     info.jd = job.description or info.jd
     job.meta.update(
         job_eligibility(
@@ -286,10 +306,12 @@ async def process_wellfound_job(
             meta=job.meta,
             modal=info.modal_text,
             min_inr_lpa=min_lpa,
+            floors=floors_from_config(config),
         )
     )
     elig = job.meta
     if config.application.skip_location_blocked and elig.get("location_blocked"):
+        remember(config, job, "location blocked")
         logger.info("%sSkipping location-blocked: %s @ %s", prefix, job.title, job.company)
         _record_location_blocked(config, job)
         await close_apply_modal(page)
@@ -297,12 +319,14 @@ async def process_wellfound_job(
             company_gate.release(job.company)
         return None
     if config.application.skip_ineligible_salary and not elig.get("salary_eligible"):
+        remember(config, job, "salary below floor")
         logger.info("%sSkipping salary-ineligible: %s — %s", prefix, job.title, elig.get("salary_reason"))
         await close_apply_modal(page)
         if company_gate is not None:
             company_gate.release(job.company)
         return None
 
+    await choose_relocation(page)
     note = await build_cover_letter(
         config,
         job=job,
@@ -334,7 +358,7 @@ async def process_wellfound_job(
 
     submitted = await _submit_application_modal(page)
     if not submitted:
-        external = await _skip_if_external(page, config, job)
+        external = await _skip_if_external(page, config, job) or await _skip_if_location_blocked(page, config, job)
         if not external:
             logger.warning("%sCould not submit application for %s", prefix, job.url)
         await close_apply_modal(page)
@@ -445,12 +469,14 @@ async def apply_to_job(
         **role_filter_kwargs(config.profile),
     )
     if skip_role:
+        remember(config, job, role_reason)
         logger.info("Skipping role: %s @ %s — %s", job.title, job.company, role_reason)
         return None
 
     if job.meta.get("eligible_to_apply") is False:
         if config.application.skip_location_blocked and job.meta.get("location_blocked"):
             _record_location_blocked(config, job)
+        remember(config, job, job.meta.get("block_reason") or "ineligible")
         logger.info(
             "Skipping ineligible job: %s — %s",
             job.title,
@@ -462,7 +488,9 @@ async def apply_to_job(
         jd=job.description,
         meta=job.meta,
         min_inr_lpa=config.application.min_inr_salary_lpa,
+        floors=floors_from_config(config),
     ):
+        remember(config, job, "salary below floor")
         logger.info(
             "Skipping salary-ineligible: %s @ %s — %s",
             job.title,
@@ -475,7 +503,9 @@ async def apply_to_job(
     await page.wait_for_timeout(2000)
     min_lpa = config.application.min_inr_salary_lpa
 
-    info = await open_and_inspect_apply_modal(page, min_inr_lpa=min_lpa)
+    info = await open_and_inspect_apply_modal(
+        page, min_inr_lpa=min_lpa, floors=floors_from_config(config), meta=job.meta
+    )
     await _raise_if_application_limit(page)
     if not info.opened:
         logger.warning("Could not open apply modal for %s", job.url)
@@ -489,28 +519,38 @@ async def apply_to_job(
             meta=job.meta,
             modal=info.modal_text,
             min_inr_lpa=min_lpa,
+            floors=floors_from_config(config),
         )
     )
     elig = job.meta
     if config.application.skip_location_blocked and elig.get("location_blocked"):
+        remember(config, job, "location blocked")
         logger.info("Skipping location-blocked: %s @ %s", job.title, job.company)
         _record_location_blocked(config, job)
         await close_apply_modal(page)
         return None
     if config.application.skip_ineligible_salary and not elig.get("salary_eligible"):
+        remember(config, job, "salary below floor")
         logger.info("Skipping salary-ineligible: %s — %s", job.title, elig.get("salary_reason"))
         await close_apply_modal(page)
         return None
 
     reason = await asyncio.to_thread(
-        jd_skip_reason, config, job.title, job.description or info.jd, approved=bool(job.meta.get("approved"))
+        jd_skip_reason,
+        config,
+        job.title,
+        job.description or info.jd,
+        approved=bool(job.meta.get("approved")),
+        meta=job.meta,
     )
     if reason:
+        remember(config, job, reason)
         logger.info("Skipping: %s — %s", job.title, reason)
         await close_apply_modal(page)
         return None
 
     job.description = info.jd or job.description
+    await choose_relocation(page)
     note = await build_cover_letter(
         config,
         job=job,
@@ -538,7 +578,7 @@ async def apply_to_job(
 
     submitted = await _submit_application_modal(page)
     if not submitted:
-        external = await _skip_if_external(page, config, job)
+        external = await _skip_if_external(page, config, job) or await _skip_if_location_blocked(page, config, job)
         if not external:
             logger.warning("Could not submit application for %s", job.url)
         await close_apply_modal(page)

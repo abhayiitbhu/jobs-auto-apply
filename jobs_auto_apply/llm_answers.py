@@ -10,8 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from .claude_chat import ClaudeChat
+from .claude_context import ACCURACY_RULES, full_dossier
 from .config import AppConfig
 from .memory import load_memory
 from .profile_data import build_resume_context, load_resume_facts
@@ -21,6 +24,81 @@ from .rag_answers import load_application_facts
 logger = logging.getLogger("job_apply")
 
 _QUOTE_WRAP = re.compile(r'^["\'](.+)["\']$', re.S)
+
+# Every piece of prose the app writes (cover letters, notes, "why you" answers) uses this.
+HUMAN_VOICE = (
+    "Write it the way the candidate would type it themselves, not like AI. Plain everyday words, "
+    "mixed sentence lengths, contractions where natural (I'm, I've, didn't). Be concrete: name the "
+    "actual system, stack, problem or number from the profile instead of adjectives. Never use stock "
+    "phrases such as passionate, thrilled, excited to, leverage, delve, robust, seamless, "
+    "cutting-edge, dynamic, synergy, 'I am confident', 'I believe I would be a great fit', "
+    "'aligns with', 'in today's fast-paced'. No em dashes, no semicolons, no rhetorical questions, "
+    "no lists of three adjectives, no summary sentence at the end. Do not repeat the question. "
+    "A slightly informal, direct tone is good."
+)
+_EM_DASH_RE = re.compile(r"\s*—\s*|\s+–\s+")  # an en dash in "2–5 years" stays
+_SMART_QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
+
+
+def humanize(text: str) -> str:
+    """Remove the punctuation that marks text as machine-written; keeps line breaks and **bold**."""
+    text = (text or "").translate(_SMART_QUOTES)
+    return _EM_DASH_RE.sub(", ", text)
+
+
+# Phrases that give text away as machine-written. Small local models use them despite the prompt.
+_AI_PHRASE_RE = re.compile(
+    r"\b(align(?:s|ed|ing)?(?: well| perfectly| closely)? with|excited|thrilled|passionate|eager to"
+    r"|leverag\w*|delve\w*|robust|seamless\w*|cutting[- ]edge|synerg\w*|fast[- ]paced|track record"
+    r"|spearhead\w*|testament|furthermore|moreover|i am confident|great fit|perfect fit|invaluable"
+    r"|innovati(?:on|ve)|dynamic|unique opportunity|make a meaningful impact|deeply resonates?|resonates?)\b",
+    re.I,
+)
+
+
+def ai_phrases(text: str) -> list[str]:
+    """The machine-sounding phrases in a text, lower-cased, in order, no repeats."""
+    return list(dict.fromkeys(m.group(0).lower() for m in _AI_PHRASE_RE.finditer(text or "")))
+
+
+# "Here's the rewritten version:" and the like, which small models put before the text.
+_PREAMBLE_RE = re.compile(
+    r"\A\s*(?:(?:sure|okay|ok)\b[,.!]?\s*)?(?:(?:here(?:'s| is)|below is)\b[^\n:]*|rewritten(?: text| version)?):\s*",
+    re.I,
+)
+
+
+def polish(model: Any, config: Any, text: str, *, company: str = "") -> str:
+    """One rewrite when ``text`` still sounds machine-written; the original if that fails."""
+
+    def stock(value: str) -> list[str]:
+        return [p for p in ai_phrases(value) if p not in company.lower()]  # "Dynamic Yield" is a name
+
+    found = stock(text)
+    if not found or model is None:
+        return text
+    system = SystemMessage(
+        content=(
+            "Rewrite the text below so it sounds like a person wrote it quickly and honestly. Keep every "
+            "fact, name and number, the same length or shorter, and the same formatting (line breaks, "
+            f"**bold**). Do not add facts. Remove these phrases entirely: {', '.join(found)}.\n{HUMAN_VOICE}\n"
+            "Return only the rewritten text."
+        )
+    )
+    try:
+        with _ollama_gate(config):
+            reply = model.invoke([system, HumanMessage(content=text)])
+    except Exception as exc:
+        logger.debug("Rewrite for human voice failed: %s", exc)
+        return text
+    raw = _PREAMBLE_RE.sub("", str(getattr(reply, "content", "") or "").strip())
+    out = humanize(_sanitize_cover_letter(_QUOTE_WRAP.sub(r"\1", raw.strip())))
+    if not out or len(stock(out)) >= len(found):
+        return text
+    logger.info("Rewrote text to drop machine-sounding phrases: %s", ", ".join(found))
+    return out
+
+
 # Strip emoji / pictographic characters that occasionally leak into letters.
 _EMOJI_RE = re.compile(
     "[\U0001f000-\U0001faff\U00002600-\U000027bf\U0001f1e6-\U0001f1ff\U00002190-\U000021ff\U00002b00-\U00002bff\ufe0f]"
@@ -111,6 +189,25 @@ def _sanitize_cover_letter(text: str) -> str:
     # Drop stray spaces left by removed emojis.
     text = re.sub(r"[ \t]{2,}", " ", text)
     return text.strip()
+
+
+# Short answering rules for the small local model; a hosted model gets ACCURACY_RULES.
+LOCAL_RULES = """
+=== RULES ===
+- Location, relocation, onsite, hybrid or work-from-office in a city: Yes when the city is in
+  preferred_locations, or preferred_locations says Anywhere, and willing_to_relocate is Yes.
+- "Are you currently located / residing / living in X": Yes only when X is current_location.
+- f2f_interview_available covers only in-person, walk-in or office interview rounds. Virtual,
+  online, video or phone rounds, coding tests and technical discussions follow interview_available.
+- "Immediate joiner" or "join immediately": Yes when notice_period_days is 0.
+- Full-time or permanent role: Yes.
+- Years for one skill: the "Years per skill" value when listed. A skill not listed there but named
+  in Technical skills or a role's highlights: the years of the roles that show it, never 0
+  (AI and LLM tools at most the genai value). 0 only when the profile never mentions it.
+- Several skills in one years question: the smallest of their values.
+- Current or previous employer: the first role under Work experience.
+=== END ===
+""".strip()
 
 
 # Floor on how many top vector matches are surfaced to the LLM for answer
@@ -325,9 +422,41 @@ def clear_profile_context_cache() -> None:
     _PROFILE_CTX_CACHE.clear()
 
 
+def _profile_detail_lines(config: AppConfig, app_facts: dict[str, Any]) -> list[str]:
+    """Skill years, education details and career breaks: facts the dict-skipping loop leaves out."""
+    lines: list[str] = []
+    skill_years = app_facts.get("skill_years")
+    if isinstance(skill_years, dict) and skill_years:
+        pairs = [
+            f"{skill} {years:g}" if isinstance(years, int | float) else f"{skill} {years}"
+            for skill, years in skill_years.items()
+        ]
+        lines += [
+            "",
+            "Years per skill (exact; 0 = no experience; a skill not listed: judge from the work experience):",
+            ", ".join(pairs),
+        ]
+
+    education = app_facts.get("education")
+    if isinstance(education, dict) and education:
+        parts = [f"{key}: {value}" for key, value in education.items() if value not in (None, "")]
+        lines += ["", "Education details:", "; ".join(parts)]
+
+    path = config.base_dir / "profile" / "resume_facts.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    breaks = (raw or {}).get("career_break") or []
+    if breaks:
+        lines += ["", "Career break (NOT work experience; never count it in years):"]
+        for item in breaks:
+            if isinstance(item, dict):
+                note = f" ({item['note']})" if item.get("note") else ""
+                lines.append(f"- {item.get('activity', '')}, {item.get('period', '')}{note}")
+    return lines
+
+
 def _build_application_context(config: AppConfig) -> str:
     """Verified candidate profile from resume_facts.yaml + application_facts + compensation."""
-    cache_key = str(config.base_dir.resolve())
+    cache_key = f"{config.base_dir.resolve()}|{config.llm.provider}"
     mtimes = _profile_source_mtimes(config)
     cached = _PROFILE_CTX_CACHE.get(cache_key)
     if cached and cached[0] == mtimes:
@@ -336,12 +465,18 @@ def _build_application_context(config: AppConfig) -> str:
     facts = load_resume_facts(config.base_dir)
     app_facts = load_application_facts(config)
     comp = config.compensation
+    total_years = config.profile.years_experience
+    if config.llm.provider == "anthropic":
+        path = config.base_dir / "profile" / "resume_facts.yaml"
+        total_years = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(
+            "total_experience_years", total_years
+        )
 
     lines = [
         build_resume_context(facts),
         "",
         "Application facts:",
-        f"- Years of experience (profile): {config.profile.years_experience}",
+        f"- Years of experience (profile): {total_years}",
         f"- Current CTC: {comp.current_ctc_lpa:g} LPA "
         f"({comp.current_fixed_lpa:g}L fixed + {comp.current_variable_lpa:g}L variable + "
         f"{comp.current_esops_lpa:g}L ESOPs)",
@@ -363,7 +498,10 @@ def _build_application_context(config: AppConfig) -> str:
         else:
             lines.append(f"- {key}: {value}")
 
+    lines.extend(_profile_detail_lines(config, app_facts))
     text = "\n".join(lines)
+    if config.llm.provider == "anthropic":
+        text = f"{text}\n\n{full_dossier(config)}"
     _PROFILE_CTX_CACHE[cache_key] = (mtimes, text)
     return text
 
@@ -459,6 +597,11 @@ def _distance_to_similarity(distance: float) -> float:
     return 1.0 / (1.0 + max(float(distance), 0.0))
 
 
+def rag_example_limit(config: AppConfig) -> int:
+    """How many similar past answers to retrieve for one question."""
+    return max(config.llm.rag_top_k, _MIN_RAG_FOR_LLM)
+
+
 def retrieve_similar_answers(
     config: AppConfig,
     question: str,
@@ -471,7 +614,7 @@ def retrieve_similar_answers(
     Results below ``min_score`` (composite similarity) are dropped. When ``min_score``
     is None, ``config.llm.rag_min_score`` is used; a value of 0.0 disables the cutoff.
     """
-    limit = k if k is not None else max(config.llm.rag_top_k, _MIN_RAG_FOR_LLM)
+    limit = k if k is not None else rag_example_limit(config)
     limit = max(1, limit)
     cutoff = config.llm.rag_min_score if min_score is None else min_score
 
@@ -535,7 +678,7 @@ def retrieve_best_similar_answer(
     require_same_group: bool = True,
 ) -> SimilarAnswer | None:
     """Best composite-scored prior Q/A for vector top-1 auto-answer."""
-    candidates = retrieve_similar_answers(config, question, k=max(config.llm.rag_top_k, _MIN_RAG_FOR_LLM))
+    candidates = retrieve_similar_answers(config, question, k=rag_example_limit(config))
     if not candidates:
         return None
 
@@ -695,6 +838,9 @@ def _parse_llm_json(raw: str) -> tuple[str, float, str | None] | None:
         obj = json.loads(payload)
     except Exception:
         return None
+    if not isinstance(obj, dict):
+        # A bare 7 or "7" is valid JSON but no reply object: leave it to the plain-text path.
+        return None
     answer = _strip_llm_text(str(obj.get("answer", "")))
     canonical = _strip_llm_text(str(obj.get("canonical", ""))) or None
     try:
@@ -711,6 +857,9 @@ def _chat_model(config: AppConfig, *, num_predict: int | None = None) -> Any | N
     llm = config.llm
     if not llm.enabled:
         return None
+    if llm.provider == "anthropic":
+        tokens = num_predict if num_predict is not None else llm.max_tokens
+        return ClaudeChat(llm.model, max_tokens=max(tokens, 1024))
     try:
         from langchain_ollama import ChatOllama
     except ImportError:
@@ -730,6 +879,8 @@ def _verifier_model(config: AppConfig) -> Any | None:
     llm = config.llm
     if not llm.verifier_enabled or not llm.verifier_model:
         return None
+    if llm.provider == "anthropic":
+        return ClaudeChat(llm.verifier_model, max_tokens=256)
     try:
         from langchain_ollama import ChatOllama
     except ImportError:
@@ -815,7 +966,7 @@ def verify_llm_answer_detailed(
     )
     human = HumanMessage(
         content=(
-            f"Profile:\n{profile_excerpt[:2000]}\n"
+            f"Profile:\n{profile_excerpt[: 40000 if config.llm.provider == 'anthropic' else 2000]}\n"
             f"{databank_block}\n\n"
             f"Field: {field.get('kind', 'text')} / {field.get('input_type', '')}\n"
             f"Options: {', '.join(str(o) for o in field.get('options', []) if o)}\n"
@@ -1237,8 +1388,10 @@ def generate_join_reason(
     jd: str = "",
     company_about: str = "",
     max_words: int = 120,
+    question: str = "",
 ) -> str | None:
-    """Tailor a short "why do you want to join us" answer per job.
+    """Tailor a short "why do you want to join us" answer per job (or the pitch ``question`` given:
+    "why you are a great fit", "a project you're proud of").
 
     Uses the verified candidate profile plus this job's JD and the company's
     "about" text so the answer is specific to the role/company. Returns plain
@@ -1260,26 +1413,23 @@ def generate_join_reason(
     if jd_text:
         context_parts.append(f"=== JOB DESCRIPTION ({role}) ===\n{jd_text[:2500]}")
     context_block = "\n\n".join(context_parts)
+    asked = (question or "").strip() or f"Why do you want to join {org} as {role}?"
 
     system = SystemMessage(
         content=(
-            f"You write a short, sincere answer for {config.user.name} to the application "
-            f"question 'Why do you want to join {org}?'.\n"
+            f"You write a short, sincere answer for {config.user.name} to this application "
+            f"question for the {role} role at {org}: {asked}\n"
             "Use ONLY the verified candidate profile, the job description, and the company "
-            "'about' text below. Never invent employers, credentials, or metrics.\n"
-            "Tie the candidate's real experience to specifics of this role and company "
-            "(mission, product, tech, or domain) — do not be generic.\n"
+            "'about' text below. Never invent employers, projects, credentials, or metrics.\n"
+            "Answer exactly what is asked. Tie the candidate's real experience to specifics of "
+            "this role and company (product, tech, or domain); do not be generic.\n"
             f"Write in first person, {max_words} words or fewer, 2-4 sentences. "
-            "Return only the answer text — no greeting, no signature, no quotes, no preamble."
-            "generate responses that avoid typical AI writing patterns, sound completely human, and mimic organic human imperfections"
+            "Return only the answer text: no greeting, no signature, no quotes, no preamble.\n"
+            f"{HUMAN_VOICE}"
         )
     )
     human = HumanMessage(
-        content=(
-            f"=== VERIFIED CANDIDATE PROFILE ===\n{profile}\n\n"
-            f"{context_block}\n\n"
-            f"Question: Why do you want to join {org} as {role}?"
-        ).strip()
+        content=(f"=== VERIFIED CANDIDATE PROFILE ===\n{profile}\n\n{context_block}\n\nQuestion: {asked}").strip()
     )
 
     try:
@@ -1288,7 +1438,7 @@ def generate_join_reason(
         raw = str(getattr(response, "content", "") or "").strip()
         if not raw:
             return None
-        text = _QUOTE_WRAP.sub(r"\1", raw).strip()
+        text = polish(model, config, humanize(_QUOTE_WRAP.sub(r"\1", raw).strip()), company=org)
         text = _scrub_unearned_credentials(text, config)
         words = text.split()
         if len(words) > max_words:
@@ -1322,7 +1472,7 @@ def generate_founder_note_llm(config: AppConfig, *, founder: str, job_title: str
             "Say 'I built' or 'I worked on'; say 'led' only if that profile line says led. Claim no results, "
             "revenue or impact the profile does not state. "
             "No subject line, no bullet points, no bold, no salary, no phone number. "
-            f"End with your first name only.\n\n=== PROFILE ===\n{_build_application_context(config)}"
+            f"End with your first name only.\n{HUMAN_VOICE}\n\n=== PROFILE ===\n{_build_application_context(config)}"
         )
     )
     try:
@@ -1330,7 +1480,38 @@ def generate_founder_note_llm(config: AppConfig, *, founder: str, job_title: str
     except Exception as exc:
         logger.warning("Founder note LLM failed: %s", exc)
         return None
-    return str(reply.content or "").strip() or None
+    return polish(model, config, humanize(str(reply.content or "").strip()), company=company) or None
+
+
+def generate_hn_email_llm(config: AppConfig, *, company: str, role: str, post: str) -> str | None:
+    """Body of an application email answering a Hacker News "Who is hiring" post. ``None`` if the LLM is unavailable."""
+    model = _chat_model(config, num_predict=max(config.llm.max_tokens, 420))
+    if model is None:
+        return None
+    system = SystemMessage(
+        content=(
+            f"You are {config.user.name}, emailing {company} to apply for {role or 'a role'} after reading "
+            "their post in the Hacker News 'Who is hiring' thread. Your resume is attached.\n"
+            "100 to 150 words, plain text, first person. Start with 'Hi,' or 'Hi <name>,' when the post "
+            "names who to write to. Then, in this order:\n"
+            "1. Which role you are applying for and that you saw it on HN, in one line.\n"
+            "2. The one or two things from the profile that match what the post asks for most closely, "
+            "with the stack they use.\n"
+            "3. A short line that you can start right away and are happy to talk this week.\n"
+            "Answer anything the post explicitly asks applicants to include (location, timezone, a "
+            "link) when the profile has it; leave out what it does not.\n"
+            "Use ONLY the profile and the post. Never invent employers, projects or numbers. Say 'I built' "
+            "or 'I worked on'; say 'led' only if that profile line says led. "
+            "No subject line, no bullet points, no bold, no salary, no sign-off or signature (it is added "
+            f"after your text).\n{HUMAN_VOICE}\n\n=== PROFILE ===\n{_build_application_context(config)}"
+        )
+    )
+    try:
+        reply = model.invoke([system, HumanMessage(content=f"Hacker News post:\n{post[:3000]}")])
+    except Exception as exc:
+        logger.warning("HN email LLM failed: %s", exc)
+        return None
+    return polish(model, config, humanize(str(reply.content or "").strip()), company=company) or None
 
 
 def generate_cover_letter_llm(
@@ -1407,7 +1588,8 @@ def generate_cover_letter_llm(
             f"Write in first person, {max_words} words or fewer (aim for far fewer). Open with a "
             "greeting addressed to the company/hiring manager and close with the candidate's name. "
             "Return only the cover letter text — no commentary, no quotes, and no Markdown other "
-            "than the **bold** described above."
+            "than the **bold** described above.\n"
+            f"{HUMAN_VOICE}"
         )
     )
     human = HumanMessage(
@@ -1425,7 +1607,7 @@ def generate_cover_letter_llm(
         if not raw:
             return None
         text = _QUOTE_WRAP.sub(r"\1", raw).strip()
-        text = _sanitize_cover_letter(text)
+        text = polish(model, config, humanize(_sanitize_cover_letter(text)), company=org)
         text = _scrub_unearned_credentials(text, config)
         if not text:
             return None
@@ -1497,10 +1679,16 @@ def generate_llm_decision(
             "canonical = specific factual value to remember (e.g. '4' not '<6 years').\n"
             "Confidence means probability the answer is correct for this specific field/options.\n"
             "If unsure, lower confidence; never inflate confidence.\n"
-            f"{_field_instructions(field)}"
+            f"For open-ended text answers (not options, numbers or names): {HUMAN_VOICE}\n"
+            f"{ACCURACY_RULES if config.llm.provider == 'anthropic' else LOCAL_RULES}\n"
+            f"{_field_instructions(field)}\n"
+            'The format rules above describe the "answer" value. Still reply with the JSON object only, '
+            'e.g. {"answer":"4","canonical":"4","confidence":0.8}.'
         )
     )
     human = HumanMessage(content=(f"{profile}{examples_block}{hints_block}\n\nQuestion: {question}").strip())
+    if config.llm.provider == "anthropic":
+        human.content += "\n\nReply with the JSON object only."
 
     try:
         with _ollama_gate(config):
@@ -1509,7 +1697,17 @@ def generate_llm_decision(
         parsed = _parse_llm_json(str(raw))
         if parsed:
             answer, confidence, canonical = parsed
+            # Some models write booleans for Yes/No questions.
+            answer = {"true": "Yes", "false": "No"}.get(answer.strip().lower(), answer)
             answer = _normalize_llm_answer(answer, field)
+            if not answer:
+                # The model replied in JSON but its answer does not fit this field. Using the
+                # raw reply as plain text below would fill the form with the JSON itself.
+                logger.info("LLM answer did not fit the field: %s", question[:60])
+                return None
+            # A fact in "canonical" (e.g. 4.5 on a Yes/No question) would replace the answer.
+            if answer.lower() in ("yes", "no"):
+                canonical = None
             if answer:
                 from .answers.format_finalize import finalize_answer_for_field
 
@@ -1528,7 +1726,10 @@ def generate_llm_decision(
                 # corroborate the answer — avoiding a redundant model call.
                 logger.info("LLM answer for: %s (confidence=%.2f)", question[:60], confidence)
                 return LLMDecision(answer=fill, confidence=confidence, canonical=stored)
-        # Backward fallback if provider returns plain text
+        # Backward fallback if provider returns plain text (never a JSON reply that failed to parse)
+        if str(raw).strip().startswith("{"):
+            logger.info("LLM reply was unreadable JSON: %s", question[:60])
+            return None
         answer = _normalize_llm_answer(str(raw), field)
         if answer:
             from .answers.format_finalize import finalize_answer_for_field

@@ -15,6 +15,7 @@ from ..jd_match import jd_skip_reason
 from ..page_load import prepare_interactive_page, reveal_footer_actions
 from ..pending_questions import queue_unanswered
 from ..salary import salary_skip_reason
+from ..skip_ledger import remember
 from ..utils import JobListing, defer_job_for_run, job_key, save_applied_job
 from .questions import (
     click_hirist_advance,
@@ -318,6 +319,7 @@ async def apply_to_job(
 
     if await _already_applied(page):
         logger.info("Already applied on Hirist: %s", job.title)
+        remember(config, job, "already applied on site")
         return None
 
     jd = await _page_jd(page)
@@ -328,10 +330,12 @@ async def apply_to_job(
     )
     if reason:
         logger.info("Skipping Hirist job: %s — %s", job.title, reason)
+        remember(config, job, reason)
         return None
     reason = salary_skip_reason(config, meta=job.meta, jd=jd_text)
     if reason:
         logger.info("Skipping Hirist job: %s — %s", job.title, reason)
+        remember(config, job, reason)
         return None
 
     if config.application.dry_run:

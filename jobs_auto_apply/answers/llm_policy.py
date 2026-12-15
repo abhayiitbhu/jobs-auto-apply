@@ -137,6 +137,13 @@ def llm_decision_acceptable(
     # the free signals first (rule/RAG agreement, vector match/consensus) and only
     # invoke the verifier model when none of them corroborate — so verification is
     # lazy and we avoid a redundant model call when agreement already exists.
+    # Experience with a skill missing from skill_years: the local model guesses years from
+    # the resume (Bedrock "0", "RAG, LLM and LangChain" "4.5"), and the verifier is often the
+    # same model, so its approval is no second source. Queue it for the pending answerer.
+    if new_exp and not (rag_agreed or vector_agreed) and config.llm.provider != "anthropic":
+        logger.info("New-experience answer without rule or past-answer support — queuing: %s", question[:60])
+        return False, "", 0.0
+
     verified = False
     if not (rag_agreed or vector_agreed):
         verified = _verifier_backs_answer(

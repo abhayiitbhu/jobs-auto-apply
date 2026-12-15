@@ -24,18 +24,47 @@ class UserConfig(JsonSchemaMixin):
 
 
 @dataclass
+class RemoteForeignPayConfig(JsonSchemaMixin):
+    """Pay for remote work for a company outside India (usually as a contractor)."""
+
+    currency: str = "USD"
+    floor: float = 40_000  # skip jobs whose yearly range tops out below this
+    expected_min: float = 45_000  # answered when the job posts no range
+    expected_max: float = 55_000
+    hourly_expected: float = 25  # answered to hourly-rate questions when no range is posted
+
+
+def _default_fx_to_inr() -> dict[str, float]:
+    from .salary import DEFAULT_FX_TO_INR
+
+    return dict(DEFAULT_FX_TO_INR)
+
+
+def _default_abroad_floors() -> dict[str, float]:
+    from .salary import DEFAULT_ABROAD_FLOORS
+
+    return dict(DEFAULT_ABROAD_FLOORS)
+
+
+@dataclass
 class CompensationConfig(JsonSchemaMixin):
     current_ctc_lpa: float = 0.0
     current_fixed_lpa: float = 0.0
     current_variable_lpa: float = 0.0
     current_esops_lpa: float = 0.0
+    # Answer to expected-CTC questions on Indian jobs that post no range. A posted range is
+    # answered at its midpoint instead (never below application.min_inr_salary_lpa).
     expected_ctc_lpa: float = 0.0
+    fx_to_inr: dict[str, float] = field(default_factory=_default_fx_to_inr)
+    remote_foreign: RemoteForeignPayConfig = field(default_factory=RemoteForeignPayConfig)
+    # Yearly floor per country (ISO code) in its own currency, for onsite jobs abroad.
+    abroad_floors: dict[str, float] = field(default_factory=_default_abroad_floors)
 
 
 @dataclass
 class ProfileConfig(JsonSchemaMixin):
     headline: str = ""
-    years_experience: int = 0
+    years_experience: float = 0
     core_skills: list[str] = field(default_factory=list)
     target_roles: list[str] = field(default_factory=list)
     locations: list[str] = field(default_factory=list)
@@ -62,6 +91,8 @@ class ProfileConfig(JsonSchemaMixin):
     skip_no_experience_skills: list[str] = field(default_factory=list)
     # Titles naming one of these are skipped even when a keep_role_keywords anchor matches.
     block_role_keywords: list[str] = field(default_factory=list)
+    # Raw regexes (case-insensitive) with the same power: skipped even when a keep anchor matches.
+    block_role_patterns: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -175,6 +206,34 @@ class SiteFiltersConfig(JsonSchemaMixin):
 
 
 @dataclass
+class AtsConfig(JsonSchemaMixin):
+    """Company ATS boards (Greenhouse, Lever, Ashby) found through HN, Himalayas and RemoteOK."""
+
+    # Where to find companies: hn (Who is hiring), himalayas, remoteok.
+    sources: list[str] = field(default_factory=lambda: ["hn", "himalayas", "remoteok"])
+    # Seed companies: "greenhouse:gitlab", "lever:palantir", "ashby:ramp", or a job/board URL.
+    companies: list[str] = field(default_factory=list)
+    remote_only: bool = False  # keep only postings marked remote
+    keep_locations: list[str] = field(default_factory=list)  # regexes; empty = every location
+    skip_locations: list[str] = field(default_factory=list)  # regexes matched against the location
+    max_age_days: int = 30  # skip postings older than this; 0 = any age
+    max_new_probes: int = 60  # company names checked for an ATS board per run
+    max_candidates: int = 300  # newest matching postings passed on to scoring per run
+    himalayas_pages: int = 10  # pages of 20 jobs read from the Himalayas feed per run
+    # Answer to salary questions on these forms (they are usually in USD/EUR, not lakhs),
+    # e.g. "USD 70,000 per year, flexible". Empty = never auto-answer them.
+    expected_salary: str = ""
+    # Countries you may already work in without a visa; empty = address.country.
+    # Work-authorization and sponsorship questions are answered truthfully from this.
+    work_authorized_countries: list[str] = field(default_factory=list)
+    # Email-only HN "Who is hiring" posts: send each a short note with your resume from
+    # user.email (Gmail). Needs a Gmail app password here or in GMAIL_APP_PASSWORD.
+    hn_email: bool = True
+    hn_email_daily_limit: int = 10
+    gmail_app_password: str = ""
+
+
+@dataclass
 class PlatformConfig(JsonSchemaMixin):
     enabled: bool
     cookies_file: str
@@ -186,10 +245,16 @@ class PlatformConfig(JsonSchemaMixin):
 @dataclass
 class LLMConfig(JsonSchemaMixin):
     enabled: bool = False
+    provider: str = "ollama"  # "ollama" or "anthropic" (key and URL from .env)
     base_url: str = "http://127.0.0.1:11434"
     model: str = "job-answers"
     verifier_model: str = "job-verify"
     verifier_enabled: bool = True
+    # Claude model for questions still pending after rules, memory and Ollama ("" = off).
+    pending_model: str = ""
+    # Last step (Claude, pending questions): accept a format-valid answer at or above this
+    # confidence. Lower than min_confidence so fewer questions reach Telegram; 0 = accept any.
+    pending_min_confidence: float = 0.8
     temperature: float = 0.05
     max_tokens: int = 256
     keep_alive: str = "30m"  # keep the model resident between calls (avoids reloads)
@@ -274,6 +339,11 @@ class ApplicationConfig(JsonSchemaMixin):
     confirm_new_answers: bool = True
     rag_answer_questions: bool = True
     one_job_per_company: bool = True
+    # Per-company budget shared by all platforms (see company_budget.py): one apply per role,
+    # ceil(sqrt(openings seen)) applies per company in the window, spread over days.
+    company_window_days: int = 30
+    company_max_per_window: int = 10  # 0 = no per-company window budget (per-day cap still applies)
+    company_max_per_day: int = 2
     enrich_workers: int = 4
     pipeline_apply: bool = True
     platform_delays: PlatformDelaysConfig = field(default_factory=PlatformDelaysConfig)
@@ -420,6 +490,7 @@ class AppConfig(JsonSchemaMixin):
     paths: PathsConfig
     answers: AnswersPolicyConfig
     sites: dict[str, PlatformConfig] = field(default_factory=dict)
+    ats: AtsConfig = field(default_factory=AtsConfig)
 
     def __post_init__(self) -> None:
         # base_dir is not part of the YAML config, it's derived from the config file path
@@ -641,6 +712,31 @@ def _site_filters(data: dict[str, Any]) -> SiteFiltersConfig:
     )
 
 
+def _ats_config(data: dict[str, Any]) -> AtsConfig:
+    default = AtsConfig()
+
+    def strings(key: str, fallback: list[str]) -> list[str]:
+        value = data.get(key)
+        return [str(v) for v in value] if isinstance(value, list) else list(fallback)
+
+    return AtsConfig(
+        sources=[s.lower() for s in strings("sources", default.sources)],
+        companies=strings("companies", []),
+        remote_only=bool(data.get("remote_only", default.remote_only)),
+        keep_locations=strings("keep_locations", []),
+        skip_locations=strings("skip_locations", []),
+        max_age_days=int(data.get("max_age_days", default.max_age_days)),
+        max_new_probes=int(data.get("max_new_probes", default.max_new_probes)),
+        max_candidates=int(data.get("max_candidates", default.max_candidates)),
+        himalayas_pages=int(data.get("himalayas_pages", default.himalayas_pages)),
+        expected_salary=str(data.get("expected_salary") or ""),
+        work_authorized_countries=strings("work_authorized_countries", []),
+        hn_email=bool(data.get("hn_email", default.hn_email)),
+        hn_email_daily_limit=int(data.get("hn_email_daily_limit", default.hn_email_daily_limit)),
+        gmail_app_password=str(data.get("gmail_app_password") or "").replace(" ", "").strip(),
+    )
+
+
 def _sites_config(raw: dict[str, Any]) -> dict[str, PlatformConfig]:
     from .sites.registry import SITE_KEYS
 
@@ -677,7 +773,7 @@ def _platform_config(
 def _profile_config(data: dict[str, Any]) -> ProfileConfig:
     return ProfileConfig(
         headline=str(data.get("headline", "")),
-        years_experience=int(data.get("years_experience", 0)),
+        years_experience=_years(data.get("years_experience", 0)),
         core_skills=list(data.get("core_skills", [])),
         target_roles=list(data.get("target_roles", [])),
         locations=list(data.get("locations", [])),
@@ -688,6 +784,7 @@ def _profile_config(data: dict[str, Any]) -> ProfileConfig:
         require_role_keywords=list(data.get("require_role_keywords", [])),
         skip_no_experience_skills=list(data.get("skip_no_experience_skills", [])),
         block_role_keywords=list(data.get("block_role_keywords", [])),
+        block_role_patterns=list(data.get("block_role_patterns", [])),
     )
 
 
@@ -698,6 +795,27 @@ def _compensation_config(data: dict[str, Any]) -> CompensationConfig:
         current_variable_lpa=float(data.get("current_variable_lpa", 0)),
         current_esops_lpa=float(data.get("current_esops_lpa", 0)),
         expected_ctc_lpa=float(data.get("expected_ctc_lpa", 0)),
+        fx_to_inr={
+            **_default_fx_to_inr(),
+            **{str(k).upper(): float(v) for k, v in (data.get("fx_to_inr") or {}).items()},
+        },
+        remote_foreign=_remote_foreign_config(data.get("remote_foreign") or {}),
+        abroad_floors=(
+            {str(k).upper(): float(v) for k, v in data["abroad_floors"].items()}
+            if isinstance(data.get("abroad_floors"), dict)
+            else _default_abroad_floors()
+        ),
+    )
+
+
+def _remote_foreign_config(data: dict[str, Any]) -> RemoteForeignPayConfig:
+    d = RemoteForeignPayConfig()
+    return RemoteForeignPayConfig(
+        currency=str(data.get("currency", d.currency)).upper(),
+        floor=float(data.get("floor", d.floor)),
+        expected_min=float(data.get("expected_min", d.expected_min)),
+        expected_max=float(data.get("expected_max", d.expected_max)),
+        hourly_expected=float(data.get("hourly_expected", d.hourly_expected)),
     )
 
 
@@ -720,13 +838,22 @@ def _address_config(data: dict[str, Any]) -> AddressConfig:
     )
 
 
+def _years(value: Any) -> float:
+    """4.5 stays 4.5; 4.0 becomes 4 so it prints without a decimal."""
+    years = float(value)
+    return int(years) if years.is_integer() else years
+
+
 def _llm_config(data: dict[str, Any]) -> LLMConfig:
     return LLMConfig(
+        provider=str(data.get("provider", "ollama")).strip().lower(),
         enabled=bool(data.get("enabled", False)),
         base_url=str(data.get("base_url", "http://127.0.0.1:11434")).strip(),
         model=str(data.get("model", "job-answers")),
         verifier_model=str(data.get("verifier_model", "job-verify")),
         verifier_enabled=bool(data.get("verifier_enabled", True)),
+        pending_model=str(data.get("pending_model", "")),
+        pending_min_confidence=float(data.get("pending_min_confidence", 0.8)),
         temperature=float(data.get("temperature", 0.05)),
         max_tokens=int(data.get("max_tokens", 256)),
         keep_alive=str(data.get("keep_alive", "30m")),
@@ -758,7 +885,7 @@ def _llm_config(data: dict[str, Any]) -> LLMConfig:
         ),
         use_faiss_memory=bool(data.get("use_faiss_memory", True)),
         rag_top_k=int(data.get("rag_top_k", 3)),
-        rag_min_score=float(data.get("rag_min_score", 0.0)),
+        rag_min_score=float(data.get("rag_min_score", 0.5)),
         vector_auto_answer_score=float(data.get("vector_auto_answer_score", 0.92)),
         embeddings_model=str(data.get("embeddings_model", "sentence-transformers/all-MiniLM-L6-v2")),
         faiss_index_dir=str(data.get("faiss_index_dir", "data/faiss")),
@@ -918,6 +1045,9 @@ def load_config(path: Path) -> AppConfig:
             confirm_new_answers=bool(application.get("confirm_new_answers", True)),
             rag_answer_questions=bool(application.get("rag_answer_questions", True)),
             one_job_per_company=bool(application.get("one_job_per_company", True)),
+            company_window_days=max(1, int(application.get("company_window_days", 30))),
+            company_max_per_window=int(application.get("company_max_per_window", 10)),
+            company_max_per_day=max(1, int(application.get("company_max_per_day", 2))),
             enrich_workers=int(application.get("enrich_workers", 4)),
             pipeline_apply=bool(application.get("pipeline_apply", True)),
             platform_delays=_platform_delays(application.get("platform_delays", {})),
@@ -945,6 +1075,7 @@ def load_config(path: Path) -> AppConfig:
         paths=paths,
         answers=answers_policy,
         sites=_sites_config(raw),
+        ats=_ats_config(_section(raw, "ats")),
     )
     # Set base_dir explicitly
     config.base_dir = base_dir

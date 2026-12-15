@@ -42,6 +42,11 @@ def is_numeric_ctc_question(label: str) -> bool:
         return True
     if re.search(r"\bannual salary\b", norm):
         return True
+    # A bare "What is your CTC?" / "Current CTC" asks for the number.
+    if re.fullmatch(
+        r"(?:what(?:'s| is) )?(?:your )?(?:current |present |expected )?(?:annual )?ctc\s*\??", norm.strip()
+    ):
+        return True
     if _NUMERIC_CTC_Q.search(norm):
         return True
     return bool(re.search(r"\bin\s+lacs?\b", norm))
@@ -64,6 +69,13 @@ def _label_implies_years_numeric(label: str) -> bool:
         return False
     if re.search(
         r"\bhow (many|much)\b.*\bexperience\b|\bexperience\b.*\bin\b",
+        norm,
+    ):
+        return True
+    # "Total Experience", "Total IT Experience?", "Experience into Django", "Total Years of Exp in Kafka".
+    if re.search(
+        r"\b(?:total|overall)\b(?:\s+[a-z/]+){0,3}\s+(?:experience|exp)\b|"
+        r"\bexperience\s+(?:into|on|with)\b|\byears?\s+of\s+exp\b",
         norm,
     ):
         return True

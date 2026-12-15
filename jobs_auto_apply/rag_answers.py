@@ -501,6 +501,10 @@ def generate_rag_answer(
             for opt in options:
                 if current and _city_name_matches(current, str(opt)):
                     return str(opt)
+            # The city is not offered: "Others" is the true pick; typing the city matches nothing.
+            for opt in options:
+                if re.fullmatch(r"\s*others?(\s+(cit(y|ies)|locations?))?\s*", str(opt), re.I):
+                    return str(opt)
         return current or facts.location
 
     if group_id == "preferred_location":

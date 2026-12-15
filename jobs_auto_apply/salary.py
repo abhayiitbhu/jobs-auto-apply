@@ -7,10 +7,14 @@ from typing import Any
 
 @dataclass
 class SalaryRange:
-    currency: str  # INR | USD | GBP | EUR | CAD | OTHER
+    """One pay figure. INR values are lakhs per year; other currencies are full units per year
+    (an hourly or monthly figure is annualised, and ``period`` says how it was written)."""
+
+    currency: str  # INR | USD | GBP | EUR | CAD | SGD | AUD | AED
     min_value: float
     max_value: float
     raw: str
+    period: str = "year"  # year | month | hour
 
     @property
     def max_inr_lpa(self) -> float:
@@ -19,13 +23,141 @@ class SalaryRange:
         return 0.0
 
 
+HOURS_PER_YEAR = 2000
+_PERIOD_MULTIPLIER = {"year": 1, "month": 12, "hour": HOURS_PER_YEAR}
+
+# Rupees per unit, to compare pay across currencies. Rough rates are enough for a floor check.
+DEFAULT_FX_TO_INR: dict[str, float] = {
+    "USD": 85,
+    "EUR": 92,
+    "GBP": 108,
+    "CAD": 62,
+    "SGD": 64,
+    "AUD": 56,
+    "AED": 23,
+    "INR": 1,
+}
+# Lowest yearly pay worth relocating for, in the country's currency: about the work-visa minimum.
+DEFAULT_ABROAD_FLOORS: dict[str, float] = {
+    "US": 90_000,
+    "GB": 41_700,
+    "DE": 53_100,
+    "NL": 74_000,
+    "CA": 75_000,
+    "SG": 100_000,
+    "AE": 180_000,
+}
+COUNTRY_CURRENCY = {
+    "US": "USD",
+    "GB": "GBP",
+    "DE": "EUR",
+    "NL": "EUR",
+    "CA": "CAD",
+    "SG": "SGD",
+    "AE": "AED",
+    "IN": "INR",
+}
+
+
+@dataclass
+class ForeignFloors:
+    """Lowest pay for jobs paid in another currency: remote work for a foreign company, or
+    relocating abroad (per country)."""
+
+    remote_currency: str = "USD"
+    remote_floor: float = 40_000
+    abroad: dict[str, float] | None = None
+    fx_to_inr: dict[str, float] | None = None
+
+    def fx(self) -> dict[str, float]:
+        return {**DEFAULT_FX_TO_INR, **(self.fx_to_inr or {})}
+
+    def abroad_floors(self) -> dict[str, float]:
+        return DEFAULT_ABROAD_FLOORS if self.abroad is None else self.abroad
+
+
+def convert(amount: float, src: str, dst: str, fx: dict[str, float]) -> float | None:
+    if src == dst:
+        return amount
+    if src not in fx or dst not in fx:
+        return None
+    return amount * fx[src] / fx[dst]
+
+
+# Location words → ISO country. Matched case-insensitively, except "US", which is also a word.
+_COUNTRY_ALIASES: dict[str, tuple[str, ...]] = {
+    "IN": (
+        "india",
+        "bengaluru",
+        "bangalore",
+        "delhi",
+        "mumbai",
+        "pune",
+        "hyderabad",
+        "chennai",
+        "gurgaon",
+        "gurugram",
+        "noida",
+        "kolkata",
+        "ahmedabad",
+    ),
+    "US": (
+        "united states",
+        "usa",
+        "u.s.",
+        "san francisco",
+        "new york",
+        "nyc",
+        "seattle",
+        "austin",
+        "boston",
+        "los angeles",
+        "chicago",
+        "bay area",
+        "palo alto",
+        "mountain view",
+        "denver",
+        "miami",
+    ),
+    "GB": ("united kingdom", "uk", "u.k.", "london", "england", "manchester", "edinburgh", "scotland"),
+    "DE": ("germany", "berlin", "munich", "hamburg", "frankfurt"),
+    "NL": ("netherlands", "amsterdam", "rotterdam", "utrecht"),
+    "CA": ("canada", "toronto", "vancouver", "montreal"),
+    "SG": ("singapore",),
+    "AE": ("united arab emirates", "uae", "dubai", "abu dhabi"),
+}
+
+
+def job_country(location: str) -> str:
+    """The country a job's location names first, or "" when it names none."""
+    text = location or ""
+    low = text.lower()
+    best: tuple[int, str] | None = None
+    for code, aliases in _COUNTRY_ALIASES.items():
+        for alias in aliases:
+            m = re.search(rf"(?<![a-z]){re.escape(alias)}(?![a-z])", low)
+            if m and (best is None or m.start() < best[0]):
+                best = (m.start(), code)
+    us = re.search(r"\bUS\b", text)
+    if us and (best is None or us.start() < best[0]):
+        best = (us.start(), "US")
+    return best[1] if best else ""
+
+
+def is_remote_job(location: str, remote: bool | None) -> bool:
+    return bool(remote) or "remote" in (location or "").lower()
+
+
 # ₹7.2L - ₹9.6L | ₹35L | ₹60,000 - ₹1L (monthly) | Rs 35 LPA
-_L_SUFFIX = r"(?:L|LPA|lakhs?)"
+_L_SUFFIX = r"(?:L|LPA|lakhs?|lacs?)"
 # Wellfound renders ranges with en/em dashes (e.g. "₹20L – ₹25L"), not just ASCII hyphen.
 _DASH = r"[-\u2013\u2014]"
+# "Rs" must start a word and a lakh suffix must end one: "years 2" or "customers 1 Lead"
+# is not pay. Without this, text like "8 years 2 of which" parsed as ₹2L and blocked the job.
+_RUPEE = r"(?:₹|(?<![A-Za-z])(?:Rs\.?|INR))"
 _INR_RANGE = re.compile(
-    rf"(?:₹|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s*({_L_SUFFIX})?"
-    rf"(?:\s*{_DASH}\s*(?:₹|Rs\.?)?\s*([\d,]+(?:\.\d+)?)\s*({_L_SUFFIX})?)?",
+    rf"{_RUPEE}\s*([\d,]+(?:\.\d+)?)\s*({_L_SUFFIX}\b)?"
+    rf"(?:\s*{_DASH}\s*{_RUPEE}?\s*([\d,]+(?:\.\d+)?)\s*({_L_SUFFIX}\b)?)?",
     re.I,
 )
 # 2.5L - 15L | 7.2L-9.6L (Wellfound sometimes omits ₹ on the range)
@@ -34,17 +166,135 @@ _INR_BARE = re.compile(
     re.I,
 )
 _INR_SINGLE = re.compile(
-    rf"(?:₹|Rs\.?)\s*([\d,]+(?:\.\d+)?)\s*{_L_SUFFIX}\b",
+    rf"{_RUPEE}\s*([\d,]+(?:\.\d+)?)\s*{_L_SUFFIX}\b",
     re.I,
 )
-_MONTHLY_HINT = re.compile(r"(?:/\s*month|per\s+month|\bmonthly\b|\bp\.?m\.?(?![a-z]))", re.I)
-_USD = re.compile(r"\$\s*([\d.]+)\s*k(?:\s*[-]\s*\$?\s*([\d.]+)\s*k)?", re.I)
-_GBP = re.compile(r"£\s*([\d.]+)\s*k(?:\s*[-]\s*£?\s*([\d.]+)\s*k)?", re.I)
-_EUR = re.compile(r"€\s*([\d.]+)\s*k(?:\s*[-]\s*€?\s*([\d.]+)\s*k)?", re.I)
-_CAD = re.compile(
-    r"\$\s*([\d.]+)\s*k\s*CAD|\bCAD\s*\$?\s*([\d.]+)\s*k",
+# 10-15 LPA | CTC: 10 - 15 Lakhs | 12 to 18 lacs p.a. (no rupee sign). "Lakh" alone also counts
+# users or downloads, so a lakh/lac range needs a pay word before it or "per annum" after it.
+_INR_WORDS = re.compile(
+    r"(?:\b(ctc|salary|package|compensation|pay)\b[^\n\d]{0,20})?"
+    rf"(?<![\d.,])(\d+(?:\.\d+)?)\s*(?:{_DASH}|to)\s*(\d+(?:\.\d+)?)\s*(lpa|lakhs?|lacs?)\b"
+    r"(\s*(?:p\.?\s?a\b\.?|per\s+annum|per\s+year|/\s*(?:annum|yr|year)\b))?",
     re.I,
 )
+# 18 LPA (no rupee sign): "LPA" is never anything but pay.
+_LPA_SINGLE = re.compile(r"(?<![\d.,])(\d+(?:\.\d+)?)\s*LPA\b", re.I)
+# A monthly figure says so right after it ("₹60,000 - ₹1L per month", "₹50,000/month (monthly)")
+# or just before it ("Monthly stipend: ₹50,000"). Elsewhere in a JD "per month" or "8 PM" says
+# nothing about the pay.
+_MONTHLY_AFTER = re.compile(
+    r"\s*\(?\s*(?:/\s*(?:month|mo)\b|per\s+month\b|monthly\b|p\.?m\.?(?![a-z]))\)?",
+    re.I,
+)
+_MONTHLY_BEFORE = re.compile(r"(?:\bmonthly\b|\bper\s+month\b|/\s*month\b)[^\n\d]{0,30}$", re.I)
+# $150K – $200K | $150,000 - $180,000 per year | USD 120k | $35 - $50/hr | SGD 8,000 per month | $90k CAD
+_CUR = r"US\$|USD|C\$|CAD|S\$|SGD|A\$|AUD|AED|GBP|EUR|\$|£|€"
+_FX_AMT = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*([kK])?"
+_FOREIGN = re.compile(
+    rf"(?<![A-Za-z])({_CUR})\s*{_FX_AMT}"
+    rf"(?:\s*(?:{_DASH}|to)\s*(?:{_CUR})?\s*{_FX_AMT})?"
+    r"(\s*(?:USD|CAD|SGD|AUD|EUR|GBP|AED)\b)?"
+    r"(?:\s*(?:/\s*|per\s+|an?\s+)(hour|hr|h|month|mo|year|yr|annum)\b|\s+(hourly|monthly|annually|yearly)\b)?",
+    re.I,
+)
+# 150k-200k USD | 120,000 EUR per year: the currency only after the figures. Same groups as
+# _FOREIGN, with an empty prefix.
+_FOREIGN_SUFFIX = re.compile(
+    rf"(?<![\w$€£.,])(){_FX_AMT}"
+    rf"(?:\s*(?:{_DASH}|to)\s*{_FX_AMT})?"
+    r"(\s*(?:USD|CAD|SGD|AUD|EUR|GBP|AED)\b)"
+    r"(?:\s*(?:/\s*|per\s+|an?\s+)(hour|hr|h|month|mo|year|yr|annum)\b|\s+(hourly|monthly|annually|yearly)\b)?",
+    re.I,
+)
+_CUR_CODE = {
+    "US$": "USD",
+    "USD": "USD",
+    "$": "USD",
+    "C$": "CAD",
+    "CAD": "CAD",
+    "S$": "SGD",
+    "SGD": "SGD",
+    "A$": "AUD",
+    "AUD": "AUD",
+    "AED": "AED",
+    "GBP": "GBP",
+    "£": "GBP",
+    "EUR": "EUR",
+    "€": "EUR",
+}
+_PERIOD_WORD = {
+    "hour": "hour",
+    "hr": "hour",
+    "h": "hour",
+    "hourly": "hour",
+    "month": "month",
+    "mo": "month",
+    "monthly": "month",
+}
+_BIG_UNIT_AFTER = re.compile(r"\s*(?:m|mm|b|bn|million|billion)\b", re.I)
+# A perk right after the figure ("$1,500 learning budget", "$500/month wellness stipend").
+# Up to 3 words in between, none of them a pay word, so "$150k base salary plus bonus" stays pay.
+_BENEFIT_AFTER = re.compile(
+    r"[ \t]*(?:/[ \t]*(?:month|mo|year|yr)[ \t]*)?"
+    r"(?:(?!(?:salary|base|pay|compensation|comp|ote|plus|and)\b)[a-z-]+[ \t]+){0,3}?"
+    r"(?:stipends?|budgets?|allowances?|wellness|reimburse\w*|perks?|credits?|gifts?|"
+    r"equipment|home[- ]office|learning|education|per diem|bonus(?:es)?|relocation|equity|"
+    r"grants?|rsus?|stock|options|retention)\b",
+    re.I,
+)
+
+
+# A company's revenue or what its product saves, not pay: "$30k MRR", "saves teams up to $20,000".
+_REVENUE_AFTER = re.compile(r"\+?\s*(?:in\s+)?(?:mrr|arr|revenue|funding|gmv|raised)\b", re.I)
+_REVENUE_BEFORE = re.compile(
+    r"(?:\bsav(?:e|es|ed|ing)\b(?:\s+[a-z]+){0,4}|\b(?:raised|mrr|arr|revenue of|funding of))\s*(?:of\s+|:\s*)?$",
+    re.I,
+)
+
+
+def _foreign_range(m: re.Match[str], text: str) -> SalaryRange | None:
+    """One foreign-currency pay figure, annualised; None for funding sums and bare small numbers."""
+    if _BIG_UNIT_AFTER.match(text, m.end()) or _REVENUE_AFTER.match(text, m.end()):
+        return None
+    if _REVENUE_BEFORE.search(text[max(0, m.start() - 60) : m.start()]):
+        return None
+    prefix, lo_s, lo_k, hi_s, hi_k, suffix, per, per_word = m.groups()
+    currency = _CUR_CODE.get((prefix or "").upper(), "")
+    if suffix and prefix in ("", "$"):
+        currency = _CUR_CODE[suffix.strip().upper()]
+    if not currency:
+        return None
+    lo = _parse_amount(lo_s)
+    hi = _parse_amount(hi_s) if hi_s else lo
+    if lo_k:
+        lo *= 1000
+    if hi_s and hi_k:
+        hi *= 1000
+    elif not hi_s and lo_k:
+        hi = lo
+    if hi_k and not lo_k and lo < 1000:
+        lo *= 1000
+    if lo_k and hi_s and not hi_k and hi < 1000:
+        hi *= 1000
+    if _BENEFIT_AFTER.match(text, m.end()):
+        return None  # "$1,500 learning budget", "$500/month wellness": a perk, not pay
+    explicit = per or per_word
+    period = _PERIOD_WORD.get((explicit or "").lower(), "year")
+    if not (lo_k or hi_k):
+        # Without a "k" a small figure is a stray number or a perk, not a salary.
+        if not explicit and hi < 10_000:
+            return None
+        if period == "month" and hi < 1_000:
+            return None
+    mult = _PERIOD_MULTIPLIER[period]
+    return SalaryRange(
+        currency=currency,
+        min_value=min(lo, hi) * mult,
+        max_value=max(lo, hi) * mult,
+        raw=m.group(0).strip(),
+        period=period,
+    )
+
 
 LOCATION_BLOCKED = re.compile(
     r"not accepting applications from your current location|"
@@ -65,36 +315,45 @@ def _has_lakh_suffix(suffix: str | None) -> bool:
     return bool(suffix and suffix.strip())
 
 
+def _monthly_near(m: re.Match[str], text: str) -> bool:
+    """True when the words right around a rupee figure say it is monthly."""
+    if _MONTHLY_AFTER.match(text, m.end()):
+        return True
+    return bool(_MONTHLY_BEFORE.search(text[max(0, m.start() - 60) : m.start()]))
+
+
 def _is_monthly_inr_range(
     lo_amt: float,
     lo_suffix: str | None,
     hi_amt: float,
     hi_suffix: str | None,
-    text: str,
+    *,
+    said_monthly: bool,
 ) -> bool:
-    if _MONTHLY_HINT.search(text):
+    if said_monthly:
         return True
     lo_has_l = _has_lakh_suffix(lo_suffix)
     hi_has_l = _has_lakh_suffix(hi_suffix)
     if lo_has_l and hi_has_l:
         return False
-    if not lo_has_l and 1_000 <= lo_amt < 1_000_000:
+    # A rupee figure under one lakh is not a year's pay: "₹60,000 - ₹1L" is per month.
+    if not lo_has_l and 1_000 <= lo_amt < 100_000:
         return True
-    return bool(not hi_has_l and 1000 <= hi_amt < 1000000)
+    return bool(not hi_has_l and 1_000 <= hi_amt < 100_000)
 
 
 def _inr_token_to_lpa(amount: float, suffix: str | None, *, monthly: bool) -> float:
-    """Convert one INR salary token to annual LPA."""
     if _has_lakh_suffix(suffix):
         if monthly and amount < 10:
             # ₹1L in "₹60,000 - ₹1L" means ₹1 lakh/month → 12 LPA
             return amount * 12.0
         return amount
-    if amount >= 100_000:
-        return amount / 100_000.0
-    if amount >= 1_000:
-        return amount * 12.0 / 100_000.0
-    return amount
+    lakhs = amount / 100_000.0
+    return lakhs * 12.0 if monthly else lakhs
+
+
+# A pay word just before a rupee figure: "CTC: ₹ 12 - ₹ 18", "Salary ₹ 20 - ₹ 30".
+_PAY_BEFORE = re.compile(r"\b(?:ctc|salary|compensation|package|pay)\b[^\n\d₹]{0,15}$", re.I)
 
 
 def _inr_range_from_match(m: re.Match[str], text: str) -> SalaryRange | None:
@@ -104,8 +363,19 @@ def _inr_range_from_match(m: re.Match[str], text: str) -> SalaryRange | None:
     hi_suffix = m.group(4) if m.group(3) else lo_suffix
     if lo_amt <= 0:
         return None
+    # "₹5 - 8 LPA": one suffix covers both small figures.
+    if not _has_lakh_suffix(lo_suffix) and lo_amt < 1_000:
+        lo_suffix = hi_suffix
+    if not _has_lakh_suffix(hi_suffix) and hi_amt < 1_000:
+        hi_suffix = lo_suffix
+    if not _has_lakh_suffix(lo_suffix) and not _has_lakh_suffix(hi_suffix) and max(lo_amt, hi_amt) < 1_000:
+        # "CTC: ₹ 12 - ₹ 18" means lakhs; a lone "₹1" or "₹500" is a placeholder or a perk.
+        pay_word = _PAY_BEFORE.search(text[max(0, m.start() - 40) : m.start()])
+        if not (m.group(3) and pay_word and 1 <= lo_amt <= hi_amt <= 200):
+            return None
+        return SalaryRange(currency="INR", min_value=lo_amt, max_value=hi_amt, raw=m.group(0).strip())
 
-    monthly = _is_monthly_inr_range(lo_amt, lo_suffix, hi_amt, hi_suffix, text)
+    monthly = _is_monthly_inr_range(lo_amt, lo_suffix, hi_amt, hi_suffix, said_monthly=_monthly_near(m, text))
     lo_lpa = _inr_token_to_lpa(lo_amt, lo_suffix, monthly=monthly)
     hi_lpa = _inr_token_to_lpa(hi_amt, hi_suffix, monthly=monthly)
     return SalaryRange(
@@ -118,8 +388,7 @@ def _inr_range_from_match(m: re.Match[str], text: str) -> SalaryRange | None:
 
 def _end_with_period(m: re.Match[str], text: str) -> int:
     """End of the match, including a following "per month" so the stored snippet keeps it."""
-    gap = len(text[m.end() :]) - len(text[m.end() :].lstrip())
-    period = _MONTHLY_HINT.match(text, m.end() + gap)
+    period = _MONTHLY_AFTER.match(text, m.end())
     return period.end() if period else m.end()
 
 
@@ -143,18 +412,13 @@ def parse_salary_ranges(text: str) -> list[SalaryRange]:
         seen_raw.add(raw)
         found.append(SalaryRange(currency=currency, min_value=lo, max_value=hi, raw=raw))
 
-    for pattern, currency in (
-        (_USD, "USD"),
-        (_GBP, "GBP"),
-        (_EUR, "EUR"),
-        (_CAD, "CAD"),
-    ):
-        for m in pattern.finditer(text):
-            g = m.groups()
-            lo = _num(g[0])
-            hi = _num(g[1]) if len(g) > 1 and g[1] else lo
-            if lo > 0 or hi > 0:
-                add(currency, lo, hi, m.group(0))
+    foreign_spans: list[tuple[int, int]] = []
+    for m in _FOREIGN.finditer(text):
+        foreign_spans.append(m.span())
+        add_range(_foreign_range(m, text))
+    for m in _FOREIGN_SUFFIX.finditer(text):
+        if not any(start < m.end() and m.start() < end for start, end in foreign_spans):
+            add_range(_foreign_range(m, text))
 
     for m in _INR_RANGE.finditer(text):
         covered_spans.append(m.span())
@@ -166,13 +430,32 @@ def parse_salary_ranges(text: str) -> list[SalaryRange]:
         if lo > 0:
             add("INR", lo, hi, m.group(0))
 
+    for m in _INR_BARE.finditer(text):
+        covered_spans.append(m.span())
+
+    def covered(m: re.Match[str]) -> bool:
+        return any(start < m.end() and m.start() < end for start, end in covered_spans)
+
+    for m in _INR_WORDS.finditer(text):
+        lo, hi = _num(m.group(2)), _num(m.group(3))
+        if covered(m) or not (m.group(4).lower() == "lpa" or m.group(1) or m.group(5)) or hi <= 0:
+            continue
+        covered_spans.append(m.span())
+        add("INR", min(lo, hi), max(lo, hi), m.group(0).strip())
+
     for m in _INR_SINGLE.finditer(text):
-        if any(start <= m.start() < end for start, end in covered_spans):
+        if covered(m):
             continue
         val = _num(m.group(1))
         raw = m.group(0)
         if val > 0 and raw not in seen_raw:
+            covered_spans.append(m.span())
             add("INR", val, val, raw)
+
+    for m in _LPA_SINGLE.finditer(text):
+        val = _num(m.group(1))
+        if not covered(m) and val > 0:
+            add("INR", val, val, m.group(0))
 
     return found
 
@@ -204,23 +487,70 @@ def _looks_like_salary(r: SalaryRange) -> bool:
     return r.max_value >= 1 and (r.min_value != r.max_value or "lpa" in r.raw.lower())
 
 
-def is_salary_eligible(text: str, *, min_inr_lpa: float = 25.0) -> tuple[bool, str]:
+def foreign_floor(location: str, remote: bool | None, floors: ForeignFloors) -> tuple[str, float, str]:
+    """(currency, yearly floor, label) for a job paid in another currency.
+
+    Onsite in a listed country: that country's floor. Remote, in India, or location unknown:
+    the remote floor. (is_salary_eligible checks onsite India jobs against the INR threshold.)
+    """
+    country = "" if is_remote_job(location, remote) else job_country(location)
+    abroad = floors.abroad_floors()
+    if country and country != "IN" and country in abroad:
+        return COUNTRY_CURRENCY[country], abroad[country], f"{country} floor"
+    return floors.remote_currency, floors.remote_floor, "remote floor"
+
+
+def _foreign_eligible(
+    ranges: list[SalaryRange], *, location: str, remote: bool | None, floors: ForeignFloors
+) -> tuple[bool, str]:
+    cur, floor, label = foreign_floor(location, remote, floors)
+    fx = floors.fx()
+    best: float | None = None
+    for r in ranges:
+        value = convert(r.max_value, r.currency, cur, fx)
+        if value is not None and (best is None or value > best):
+            best = value
+    if best is None:
+        return True, f"non-INR salary ({ranges[0].raw})"
+    if best >= floor:
+        return True, f"{cur} {best:,.0f} >= {label} {floor:,.0f}"
+    return False, f"{cur} {best:,.0f} < {label} {floor:,.0f}"
+
+
+def is_salary_eligible(
+    text: str,
+    *,
+    min_inr_lpa: float = 25.0,
+    floors: ForeignFloors | None = None,
+    location: str = "",
+    remote: bool | None = None,
+) -> tuple[bool, str]:
     """
     Apply only when:
     - no salary listed, OR
-    - salary in a currency other than INR, OR
-    - INR max >= min_inr_lpa
+    - INR max >= min_inr_lpa, OR
+    - foreign-currency max >= the floor for the job (remote or the country it is in)
     """
     ranges = parse_salary_ranges(text)
     if not ranges:
         return True, "no salary listed"
 
     inr = [r for r in ranges if r.currency == "INR"]
-    non_inr = next((r for r in ranges if r.currency != "INR"), None)
+    non_inr = [r for r in ranges if r.currency != "INR"]
     if non_inr:
         inr = [r for r in inr if _looks_like_salary(r)]
         if not inr:
-            return True, f"non-INR salary ({non_inr.raw})"
+            floors = floors or ForeignFloors()
+            if not is_remote_job(location, remote) and job_country(location) == "IN":
+                # An India job that posts pay in dollars: same INR threshold as any India job.
+                fx = floors.fx()
+                lpa = [v / 100_000 for r in non_inr if (v := convert(r.max_value, r.currency, "INR", fx)) is not None]
+                if lpa:
+                    best = max(lpa)
+                    if best >= min_inr_lpa:
+                        return True, f"INR {best:.1f}L ({non_inr[0].raw}) >= {min_inr_lpa:g}L"
+                    return False, f"INR {best:.1f}L ({non_inr[0].raw}) < {min_inr_lpa:g}L threshold"
+            return _foreign_eligible(non_inr, location=location, remote=remote, floors=floors)
 
     max_inr = max(r.max_inr_lpa for r in inr)
     if max_inr >= min_inr_lpa:
@@ -229,8 +559,17 @@ def is_salary_eligible(text: str, *, min_inr_lpa: float = 25.0) -> tuple[bool, s
     return False, f"INR {max_inr:g}L < {min_inr_lpa:g}L threshold"
 
 
-def eligibility_summary(text: str, *, min_inr_lpa: float = 25.0) -> dict[str, Any]:
-    salary_ok, salary_reason = is_salary_eligible(text, min_inr_lpa=min_inr_lpa)
+def eligibility_summary(
+    text: str,
+    *,
+    min_inr_lpa: float = 25.0,
+    floors: ForeignFloors | None = None,
+    location: str = "",
+    remote: bool | None = None,
+) -> dict[str, Any]:
+    salary_ok, salary_reason = is_salary_eligible(
+        text, min_inr_lpa=min_inr_lpa, floors=floors, location=location, remote=remote
+    )
     loc_blocked = is_location_blocked(text)
     ranges = parse_salary_ranges(text)
     return {
@@ -261,16 +600,25 @@ def extract_salary_from_text(text: str) -> str:
     return ""
 
 
+def job_where(meta: dict[str, Any] | None) -> dict[str, Any]:
+    meta = meta or {}
+    remote = meta.get("remote")
+    return {"location": str(meta.get("location") or ""), "remote": None if remote is None else bool(remote)}
+
+
 def job_eligibility(
     *,
     jd: str = "",
     meta: dict[str, Any] | None = None,
     modal: str = "",
     min_inr_lpa: float = 25.0,
+    floors: ForeignFloors | None = None,
 ) -> dict[str, Any]:
     return eligibility_summary(
         combined_salary_text(jd=jd, meta=meta, modal=modal),
         min_inr_lpa=min_inr_lpa,
+        floors=floors,
+        **job_where(meta),
     )
 
 
@@ -280,9 +628,24 @@ def is_job_salary_eligible(
     meta: dict[str, Any] | None = None,
     modal: str = "",
     min_inr_lpa: float = 25.0,
+    floors: ForeignFloors | None = None,
 ) -> bool:
     text = combined_salary_text(jd=jd, meta=meta, modal=modal)
-    return is_salary_eligible(text, min_inr_lpa=min_inr_lpa)[0]
+    return is_salary_eligible(text, min_inr_lpa=min_inr_lpa, floors=floors, **job_where(meta))[0]
+
+
+def floors_from_config(config: Any) -> ForeignFloors:
+    """Foreign-pay floors from ``compensation``; defaults when the config has none."""
+    comp = getattr(config, "compensation", None)
+    remote = getattr(comp, "remote_foreign", None)
+    if remote is None:
+        return ForeignFloors(fx_to_inr=getattr(comp, "fx_to_inr", None))
+    return ForeignFloors(
+        remote_currency=remote.currency,
+        remote_floor=remote.floor,
+        abroad=dict(comp.abroad_floors),
+        fx_to_inr=dict(comp.fx_to_inr),
+    )
 
 
 # Naukri cards write pay as "15-25 Lacs PA" or "50,000-2.5 Lacs PA"; only the upper bound matters.
@@ -298,5 +661,10 @@ def salary_skip_reason(config: Any, *, meta: dict[str, Any] | None = None, jd: s
     card = _NAUKRI_CARD_MAX.search(str(meta.get("salary") or ""))
     if card:
         meta["listed_salary"] = f"₹{card.group(1)}L"
-    ok, reason = is_salary_eligible(combined_salary_text(jd=jd, meta=meta), min_inr_lpa=app.min_inr_salary_lpa)
+    ok, reason = is_salary_eligible(
+        combined_salary_text(jd=jd, meta=meta),
+        min_inr_lpa=app.min_inr_salary_lpa,
+        floors=floors_from_config(config),
+        **job_where(meta),
+    )
     return None if ok else reason
