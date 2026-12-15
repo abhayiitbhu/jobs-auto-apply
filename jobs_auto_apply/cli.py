@@ -89,9 +89,11 @@ from .run_issues import (
     run_issue_count,
     run_issues_summary,
 )
+from .salary import floors_from_config
 from .sites.generic import collect_job_listings as site_collect_jobs
 from .sites.generic import make_apply_batch as site_apply_batch
 from .sites.registry import SITE_KEYS, SITES
+from .skip_ledger import unknown_only
 from .utils import (
     JobListing,
     clear_deferred_applies,
@@ -182,7 +184,7 @@ def _review_dir(config: AppConfig) -> str:
 
 
 async def _run_single_platform(name: str, runner, config: AppConfig) -> int:
-    applied_ids = load_applied_jobs(config.applied_jobs_path)
+    applied_ids = load_applied_jobs(config.applied_jobs_path, base_dir=config.base_dir)
     console.print(f"[bold]Starting {name.capitalize()}...[/bold]")
     try:
         return int(await runner(config, applied_ids))
@@ -273,7 +275,7 @@ def serve_cmd(
 
     import uvicorn
 
-    from .server import acquire_single_instance_lock, create_app
+    from .server import SHUTDOWN_DEADLINE_SECONDS, acquire_single_instance_lock, create_app
 
     # Surface config/prereq problems immediately instead of only inside the loop.
     config = load_config(config_path)
@@ -347,6 +349,7 @@ def serve_cmd(
             interval_minutes=interval_minutes,
             verbose=verbose,
             run_on_start=run_on_start,
+            exit_deadline=SHUTDOWN_DEADLINE_SECONDS,
         )
         uvicorn.run(
             app,
@@ -632,7 +635,8 @@ async def _finish_pending_questions(
     config: AppConfig, platform: str, targets: list[str], *, applied_count: int | None = None
 ) -> None:
     """After all search pages are done: auto-answer pending questions, optional prompts, retry skips."""
-    if not set(targets) & {"naukri", "hirist"}:
+    auto = config.llm.enabled and config.llm.auto_answer_pending
+    if not auto and not set(targets) & {"naukri", "hirist"}:
         return
 
     issues_msg = run_issues_summary()
@@ -656,8 +660,19 @@ async def _finish_pending_questions(
     if config.llm.auto_answer_pending and not config.llm.prompt_pending_questions:
         prompt_on_failure = False
 
+    # Answer what the LLM can first, so a messenger is only asked about the leftovers.
+    auto_answered, auto_retry = 0, []
+    if auto:
+        auto_answered, auto_retry = await asyncio.to_thread(
+            answer_pending_groups_interactive, config.base_dir, config=config, prompt_on_failure=False
+        )
+
     channel = _active_messenger(config)
-    if channel and _messenger_mode(config, channel) == "listener":
+    still_pending = pending_count(config.base_dir, config) if auto else 0
+    if auto and (not still_pending or (not channel and not prompt_on_failure)):
+        # Nothing left, or nobody to ask about the leftovers.
+        answered, jobs_to_retry = 0, []
+    elif channel and _messenger_mode(config, channel) == "listener":
         if server_listener_channel() == channel:
             console.print(
                 f"[dim]Questions deferred to the {_messenger_label(channel)} listener (running with serve).[/dim]"
@@ -680,6 +695,8 @@ async def _finish_pending_questions(
             config=config,
             prompt_on_failure=prompt_on_failure,
         )
+    answered += auto_answered
+    jobs_to_retry = [*auto_retry, *jobs_to_retry]
     if answered and jobs_to_retry and config.llm.retry_pending_jobs and not config.application.dry_run:
         clear_deferred_applies(config.applied_jobs_path, sources=targets)
         console.print("[bold]Retrying skipped jobs with new answers…[/bold]")
@@ -762,22 +779,23 @@ async def _apply_reviewed_cmd(config_path: Path, platform: str, verbose: bool) -
 
 
 async def _apply_reviewed(config: AppConfig, platform: str) -> None:
-    from .job_selection import load_applied_companies, pick_best_per_company
+    from .job_selection import company_limit_applies, load_applied_companies, pick_best_per_company
 
-    applied_ids = load_applied_jobs(config.applied_jobs_path)
-    applied_companies = load_applied_companies(config.applied_jobs_path)
+    applied_ids = load_applied_jobs(config.applied_jobs_path, base_dir=config.base_dir)
     total = 0
     review_dir = _review_dir(config)
 
     for name in _enabled_platforms(config, platform):
         items = approved_items(config.base_dir, name, review_dir)
+        one_per_company = company_limit_applies(config, name)
+        applied_companies = load_applied_companies(config.applied_jobs_path, source=name) if one_per_company else set()
         pending = [
             item.to_job_listing()
             for item in items
             if job_key(item.source, item.job_id) not in applied_ids
             and not should_skip_company(item.company, config.profile.skip_companies)
             and not should_skip_role(item.title, jd=item.jd_excerpt, **role_filter_kwargs(config.profile))[0]
-            and (not config.application.one_job_per_company or company_key(item.company) not in applied_companies)
+            and company_key(item.company) not in applied_companies
         ]
         if config.application.skip_ineligible_salary:
             from .salary import is_job_salary_eligible
@@ -788,6 +806,7 @@ async def _apply_reviewed(config: AppConfig, platform: str) -> None:
                     jd=job.description,
                     meta=job.meta,
                     min_inr_lpa=config.application.min_inr_salary_lpa,
+                    floors=floors_from_config(config),
                 ):
                     kept.append(job)
                 else:
@@ -805,7 +824,7 @@ async def _apply_reviewed(config: AppConfig, platform: str) -> None:
             console.print(f"[yellow]{name}: no approved jobs left to apply.[/yellow]")
             continue
 
-        pending, skipped = pick_best_per_company(config, pending)
+        pending, skipped = pick_best_per_company(config, pending, one_per_company=one_per_company)
         for job, winner, reason in skipped:
             if job.job_id != winner.job_id:
                 console.print(
@@ -872,7 +891,7 @@ async def _review(config_path: Path, platform: str, no_prompt: bool, re_enrich: 
 
         items = list(by_key.values())
         existing_keys = {item.job_key for item in items}
-        applied_ids = load_applied_jobs(config.applied_jobs_path)
+        applied_ids = load_applied_jobs(config.applied_jobs_path, base_dir=config.base_dir)
 
         need = None if unlimited_review else max(0, target - sum(1 for item in items if item.status == "pending"))
         if need == 0:
@@ -997,6 +1016,7 @@ def _interactive_review(config: AppConfig, platform: str, items: list[ReviewItem
                     jd=item.jd_excerpt,
                     meta=meta,
                     min_inr_lpa=config.application.min_inr_salary_lpa,
+                    floors=floors_from_config(config),
                 )
             )
             item.meta = meta
@@ -1250,6 +1270,7 @@ async def _run_wellfound(config: AppConfig, applied_ids: set[str]) -> int:
                 jd=item.jd_excerpt,
                 meta=item.meta,
                 min_inr_lpa=config.application.min_inr_salary_lpa,
+                floors=floors_from_config(config),
             ):
                 skipped_salary += 1
                 console.print(
@@ -1266,6 +1287,7 @@ async def _run_wellfound(config: AppConfig, applied_ids: set[str]) -> int:
             console.print("[yellow]No eligible Wellfound jobs after filters.[/yellow]")
             return 0
 
+        pending = unknown_only(config, pending)
         before_dedup = len(pending)
         pending, skipped = pick_best_per_company(config, pending)
         for job, winner, reason in skipped:
@@ -1303,7 +1325,7 @@ async def _run_naukri(config: AppConfig, applied_ids: set[str]) -> int:
                     console.print(f"\n[bold cyan]Naukri search: {url}[/bold cyan]")
                 await naukri_go_to_search_page(page, filters, url)
                 total += await run_naukri_pipeline(page, context, config, applied_ids)
-                applied_ids = load_applied_jobs(config.applied_jobs_path)
+                applied_ids = load_applied_jobs(config.applied_jobs_path, base_dir=config.base_dir)
             return total
         await naukri_go_to_search_page(page, filters, (filters.search_urls or [None])[0])
         per_batch_limit = scrape_limit(config.application.max_jobs_per_run, multiplier=3)
@@ -1342,7 +1364,7 @@ async def _run_naukri(config: AppConfig, applied_ids: set[str]) -> int:
                 context,
             )
             total += n
-            applied_ids = load_applied_jobs(config.applied_jobs_path)
+            applied_ids = load_applied_jobs(config.applied_jobs_path, base_dir=config.base_dir)
             console.print(
                 f"[dim]Naukri batch {batch_num}: applied {n} job(s) "
                 f"({total} total this run, {len(session_seen)} collected)[/dim]"
@@ -1393,7 +1415,7 @@ async def _run_hirist(config: AppConfig, applied_ids: set[str]) -> int:
                 page,
                 context,
             )
-            applied_ids = load_applied_jobs(config.applied_jobs_path)
+            applied_ids = load_applied_jobs(config.applied_jobs_path, base_dir=config.base_dir)
 
         if not session_seen:
             console.print("[yellow]No Hirist listings collected.[/yellow]")
@@ -1927,6 +1949,97 @@ def memory_cmd(config_path: Path) -> None:
     if review_n:
         console.print(f"\n[yellow]Saved answers needing review:[/yellow] {review_n}")
         console.print("Run: [bold]python3 main.py answer-questions --review[/bold]")
+
+
+@main.command("eval-answers")
+@click.option(
+    "--config", "config_path", type=click.Path(exists=True, dir_okay=False, path_type=Path), default="config.yaml"
+)
+@click.option("--limit", default=150, show_default=True, type=int, help="Gold set size, used only when it is built.")
+@click.option("--rebuild", is_flag=True, help="Rebuild the gold set; earlier runs stop being comparable.")
+@click.option("--label", default="run", show_default=True, help="Name for this run's results file.")
+@click.option("--rag-top-k", type=int, default=None, help="Override llm.rag_top_k for this run.")
+@click.option("--rag-min-score", type=float, default=None, help="Override llm.rag_min_score for this run.")
+@click.option(
+    "--compare",
+    "compare_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="An earlier run's results file: list questions that changed.",
+)
+@click.option("--show-wrong", default=15, show_default=True, type=int, help="Wrong answers to print.")
+@click.option("--model-only", is_flag=True, help="Score the model step alone, skipping rules and past answers.")
+def eval_answers_cmd(
+    config_path: Path,
+    limit: int,
+    rebuild: bool,
+    label: str,
+    rag_top_k: int | None,
+    rag_min_score: float | None,
+    compare_path: Path | None,
+    show_wrong: int,
+    model_only: bool,
+) -> None:
+    """Score the answer model against your saved answers (no form is filled, nothing is saved to memory)."""
+    from .answer_eval import build_gold_set, compare_runs, load_gold, run_eval, save_gold, save_run, summarize
+
+    config = load_config(config_path)
+    if rag_top_k is not None:
+        config.llm.rag_top_k = rag_top_k
+    if rag_min_score is not None:
+        config.llm.rag_min_score = rag_min_score
+
+    items = [] if rebuild else load_gold(config)
+    if not items:
+        items = build_gold_set(config, limit=limit)
+        console.print(f"Gold set: {len(items)} questions, saved to {save_gold(config, items)}")
+
+    def _progress(done: int, total: int) -> None:
+        if done % 10 == 0 or done == total:
+            console.print(f"  {done}/{total}")
+
+    console.print(
+        f"Model {config.llm.model}, rag_top_k={config.llm.rag_top_k}, rag_min_score={config.llm.rag_min_score}"
+    )
+    rows = run_eval(config, items, model_only=model_only, progress=_progress)
+    summary = summarize(config, rows)
+    path = save_run(config, label, rows, summary)
+
+    def _line(name: str, part: dict) -> str:
+        if not part["n"]:
+            return f"{name}: none"
+        return f"{name}: {part['correct']}/{part['n']} = {part['accuracy']:.1%}"
+
+    console.print(f"\n[bold]{_line('All', summary['all'])}[/bold]")
+    console.print(_line("Without a rule or config hint", summary["no_rule_hint"]))
+    sure = summary["confident"]
+    console.print(f"{_line('Confident (would fill)', sure)}, {sure['share']:.0%} of questions")
+    filled = summary["filled"]
+    console.print(f"{_line('Filled answers right', filled)}, {filled['wrong']} wrong")
+    console.print(f"No answer: {summary['unanswered']}, examples per question: {summary['avg_examples']}")
+    console.print("By source:")
+    for src, part in summary["sources"].items():
+        console.print(f"  {_line(src, part)}")
+    console.print("By question type:")
+    for fam, part in summary["families"].items():
+        console.print(f"  {_line(fam, part)}")
+
+    wrong = [r for r in rows if not r.correct][:show_wrong]
+    if wrong:
+        console.print("\n[bold]Wrong[/bold]")
+        for r in wrong:
+            console.print(
+                f"  [{r.source}] {r.question[:80]}\n    want {r.gold!r}, got {r.predicted!r} ({r.confidence:.2f})"
+            )
+
+    if compare_path:
+        broken, fixed = compare_runs(compare_path, rows)
+        console.print(f"\n[bold]Against {compare_path.name}:[/bold] {len(fixed)} fixed, {len(broken)} broken")
+        for r in broken[:show_wrong]:
+            console.print(
+                f"  broken: {r['question'][:80]} (want {r['gold']!r}, was {r['predicted']!r}, now {r['now']!r})"
+            )
+    console.print(f"\nResults: {path}")
 
 
 if __name__ == "__main__":

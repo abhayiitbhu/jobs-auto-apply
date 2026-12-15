@@ -109,16 +109,43 @@ async def new_worker_tab(context: BrowserContext) -> Page:
 
     # One at a time, so each caller claims the tab it asked for.
     async with _worker_tab_lock:
-        session = await context.new_cdp_session(pages[0])
-        info = await session.send("Target.getTargetInfo")
-        marker = f"about:blank#worker-{uuid4().hex}"
-        async with context.expect_page(lambda page: page.url == marker) as opened:
-            await session.send(
-                "Target.createTarget",
-                {"url": marker, "background": True, "browserContextId": info["targetInfo"]["browserContextId"]},
-            )
-        await session.detach()
-        return await opened.value
+        try:
+            return await _open_background_tab(context, pages[0])
+        except Exception as exc:
+            if not context.pages:
+                raise
+            logger.warning("Background tab failed (%s) — opening a normal tab and re-minimizing", exc)
+            tab = await context.new_page()
+            await set_window_state(context.pages[0], "minimized")
+            return tab
+
+
+async def _open_background_tab(context: BrowserContext, anchor: Page) -> Page:
+    """Create a tab with CDP ``Target.createTarget`` so the minimized window stays minimized.
+
+    Newer Chromium accepts ``browserContextId`` only from a browser-level session, so an
+    ephemeral context opens the tab through one. A persistent context has no ``Browser``
+    object; its pages live in the default browser context, which needs no id.
+    """
+    marker = f"about:blank#worker-{uuid4().hex}"
+    params: dict = {"url": marker, "background": True}
+    page_session = await context.new_cdp_session(anchor)
+    try:
+        if context.browser is None:
+            session = page_session
+        else:
+            info = await page_session.send("Target.getTargetInfo")
+            params["browserContextId"] = info["targetInfo"]["browserContextId"]
+            session = await context.browser.new_browser_cdp_session()
+        try:
+            async with context.expect_page(lambda page: page.url == marker) as opened:
+                await session.send("Target.createTarget", params)
+        finally:
+            if session is not page_session:
+                await session.detach()
+    finally:
+        await page_session.detach()
+    return await opened.value
 
 
 def _browser_launch_kwargs(config: AppConfig) -> dict:
@@ -217,7 +244,11 @@ window.open = (url) => {
 _GUARD_EXTRA_HOSTS = ("google.com", "gstatic.com")
 
 # Same-portal domain aliases (Hirist serves its screening form from hirist.com).
-_GUARD_PORTAL_ALIASES = {"hirist.tech": ("hirist.com",)}
+_GUARD_PORTAL_ALIASES = {
+    "hirist.tech": ("hirist.com",),
+    # The `ats` platform applies on all three ATS hosts.
+    "greenhouse.io": ("lever.co", "ashbyhq.com"),
+}
 
 
 def _registrable(host: str) -> str:

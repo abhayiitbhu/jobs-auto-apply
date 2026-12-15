@@ -4,6 +4,7 @@ import contextlib
 import logging
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -11,7 +12,14 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ..jd import clean_jd_text, is_noisy_jd
 from ..page_load import prepare_interactive_page
-from ..salary import LOCATION_BLOCKED, combined_salary_text, eligibility_summary, parse_salary_ranges
+from ..salary import (
+    LOCATION_BLOCKED,
+    ForeignFloors,
+    combined_salary_text,
+    eligibility_summary,
+    job_where,
+    parse_salary_ranges,
+)
 from .job_data import WellfoundJobData, parse_job_detail
 
 logger = logging.getLogger("job_apply")
@@ -106,6 +114,25 @@ async def click_apply(page: Page) -> bool:
             except (PlaywrightTimeout, PlaywrightError):
                 continue
     return False
+
+
+async def choose_relocation(page: Page) -> bool:
+    """Answer a location warning with "I can relocate to…" and the job's own city; True when chosen."""
+    radio = page.locator('input[name="qualification.location.action"][value="relocate_to"]')
+    if await radio.count() == 0:
+        return False
+    try:
+        await page.get_by_text("I can relocate to", exact=False).first.click(timeout=5000)
+        await page.locator(".select__control").first.click(timeout=5000)
+        option = page.locator('[id*="react-select"][id*="-option-"]').first
+        await option.wait_for(state="visible", timeout=5000)
+        city = (await option.inner_text()).strip()
+        await option.click()
+        await page.wait_for_timeout(500)
+    except (PlaywrightTimeout, PlaywrightError):
+        return False
+    logger.info("Wellfound location warning: chose to relocate to %s", city)
+    return True
 
 
 async def close_apply_modal(page: Page) -> None:
@@ -346,7 +373,13 @@ async def _read_next_data(page: Page) -> WellfoundJobData | None:
         return None
 
 
-async def extract_wellfound_job_page(page: Page, *, min_inr_lpa: float = 25.0) -> WellfoundApplyModal:
+async def extract_wellfound_job_page(
+    page: Page,
+    *,
+    min_inr_lpa: float = 25.0,
+    floors: ForeignFloors | None = None,
+    meta: dict[str, Any] | None = None,
+) -> WellfoundApplyModal:
     """Read job detail from __NEXT_DATA__ (preferred) or the listing DOM (fallback)."""
     await _wait_for_job_content(page)
     await _scroll_job_page(page)
@@ -367,6 +400,8 @@ async def extract_wellfound_job_page(page: Page, *, min_inr_lpa: float = 25.0) -
     elig = eligibility_summary(
         combined_salary_text(jd=jd, meta={"salary_display": compensation}, modal=meta_text),
         min_inr_lpa=min_inr_lpa,
+        floors=floors,
+        **job_where(meta),
     )
     if jd and not is_apply_metadata_only(jd):
         logger.info("JD from %s (%d chars)", source, len(jd))
@@ -600,7 +635,13 @@ async def _collect_modal_text(container) -> str:
     return max(chunks, key=len) if chunks else ""
 
 
-async def inspect_apply_modal(page: Page, *, min_inr_lpa: float = 25.0) -> WellfoundApplyModal:
+async def inspect_apply_modal(
+    page: Page,
+    *,
+    min_inr_lpa: float = 25.0,
+    floors: ForeignFloors | None = None,
+    meta: dict[str, Any] | None = None,
+) -> WellfoundApplyModal:
     """Eligibility from Apply modal; JD always from the listing page."""
     page_jd = await _extract_wellfound_page_jd(page)
     meta_text = await _extract_page_listing_meta(page)
@@ -610,6 +651,8 @@ async def inspect_apply_modal(page: Page, *, min_inr_lpa: float = 25.0) -> Wellf
         elig = eligibility_summary(
             combined_salary_text(jd=page_jd, modal=meta_text),
             min_inr_lpa=min_inr_lpa,
+            floors=floors,
+            **job_where(meta),
         )
         return WellfoundApplyModal(opened=False, jd=page_jd, modal_text=meta_text, eligibility=elig)
 
@@ -617,6 +660,8 @@ async def inspect_apply_modal(page: Page, *, min_inr_lpa: float = 25.0) -> Wellf
     elig = eligibility_summary(
         combined_salary_text(jd=page_jd, modal=modal_text or meta_text),
         min_inr_lpa=min_inr_lpa,
+        floors=floors,
+        **job_where(meta),
     )
     return WellfoundApplyModal(
         modal_text=modal_text or meta_text,
@@ -626,12 +671,18 @@ async def inspect_apply_modal(page: Page, *, min_inr_lpa: float = 25.0) -> Wellf
     )
 
 
-async def open_and_inspect_apply_modal(page: Page, *, min_inr_lpa: float = 25.0) -> WellfoundApplyModal:
+async def open_and_inspect_apply_modal(
+    page: Page,
+    *,
+    min_inr_lpa: float = 25.0,
+    floors: ForeignFloors | None = None,
+    meta: dict[str, Any] | None = None,
+) -> WellfoundApplyModal:
     """Open Apply for eligibility checks; JD is read from the job page, not the modal."""
-    page_info = await extract_wellfound_job_page(page, min_inr_lpa=min_inr_lpa)
+    page_info = await extract_wellfound_job_page(page, min_inr_lpa=min_inr_lpa, floors=floors, meta=meta)
     if not await click_apply(page):
         return page_info
-    info = await inspect_apply_modal(page, min_inr_lpa=min_inr_lpa)
+    info = await inspect_apply_modal(page, min_inr_lpa=min_inr_lpa, floors=floors, meta=meta)
     info.jd = page_info.jd or info.jd
     info.salary_display = page_info.salary_display
     return info

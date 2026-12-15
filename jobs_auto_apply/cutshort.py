@@ -19,6 +19,7 @@ from .cover_letter import build_cover_letter, strip_markdown_emphasis
 from .jd_match import jd_skip_reason
 from .page_load import goto_settled
 from .salary import salary_skip_reason
+from .skip_ledger import remember
 from .utils import JobListing, job_key, save_applied_job, should_skip_company
 
 logger = logging.getLogger("job_apply")
@@ -97,10 +98,11 @@ async def recruiter_message(job: JobListing, config: AppConfig) -> str:
 
 async def apply_to_job(page: Page, _context: BrowserContext | None, job: JobListing, config: AppConfig) -> bool | None:
     reason = salary_skip_reason(config, meta=job.meta, jd=job.description) or await asyncio.to_thread(
-        jd_skip_reason, config, job.title, job.description, approved=bool(job.meta.get("approved"))
+        jd_skip_reason, config, job.title, job.description, approved=bool(job.meta.get("approved")), meta=job.meta
     )
     if reason:
         logger.info("Skipping Cutshort job: %s — %s", job.title, reason)
+        remember(config, job, reason)
         return None
 
     # The public job page only redirects here, and its other "Apply now" buttons are other jobs.
@@ -109,6 +111,7 @@ async def apply_to_job(page: Page, _context: BrowserContext | None, job: JobList
     try:
         await button.wait_for(state="visible", timeout=10000)
     except PlaywrightTimeout:
+        # Could be a slow load, not a closed job: don't hide it for the ledger's TTL.
         logger.info("No apply button (applied or closed): %s @ %s", job.title, job.company)
         return None
 

@@ -124,7 +124,6 @@ _FILLER = frozenset(
         "projects",
         "tools",
         "commercial",
-        "total",
         "area",
         "job",
         "description",
@@ -191,26 +190,68 @@ def topic_years(question: str, app_facts: dict[str, Any]) -> float | None:
     return None
 
 
-def question_is_unlisted(config: AppConfig, question: str) -> bool:
+def question_is_unlisted(config: AppConfig | Path, question: str) -> bool:
     return unlisted_topic(question, load_application_facts(config))
+
+
+def _exact_key(store: dict[str, Any], question: str) -> str | None:
+    """The store key holding the answer to this very question, if any.
+
+    Entries are saved under ``memory_key``: "unique:<hash>" for a one-off question. A grouped key
+    ("skill:ai_ml") is shared by many wordings, so it counts only while its last answer was given
+    for this wording; a person's answer is also kept under the wording's own hash (``save_answer``).
+    """
+    from .labels import normalize_question_label
+    from .memory_store import memory_key
+
+    own = question_key(normalize_question_label(question))
+    for key in (own, memory_key(question)):
+        entry = store.get(key)
+        if not isinstance(entry, dict):
+            continue
+        if key == own or key.startswith("unique:"):
+            return key
+        if question_key(normalize_question_label(str(entry.get("question") or ""))) == own:
+            return key
+    return None
 
 
 def saved_source(store: dict[str, Any], question: str, answer: str) -> str:
     """Source of the saved entry behind ``answer``; "" when unknown."""
-    exact = store.get(question_key(question))
+    key = _exact_key(store, question)
+    exact = store.get(key) if key else None
     if isinstance(exact, dict):
         return str(exact.get("source") or "")
     sources = [str(e.get("source") or "") for e in store.values() if str(e.get("answer", "")) == answer]
     return next((s for s in sources if s in TRUSTED_SOURCES), sources[0] if sources else "")
 
 
-def saved_answer_allowed(config: AppConfig, store: dict[str, Any], question: str, source: str) -> bool:
+def saved_answer_allowed(config: AppConfig | Path, store: dict[str, Any], question: str, source: str) -> bool:
     if not is_fact_question(question):
         return True
     if question_is_unlisted(config, question):
         # Only what the user typed for this exact question, never a look-alike.
-        return source in TRUSTED_SOURCES and question_key(question) in store
+        return source in TRUSTED_SOURCES and _exact_key(store, question) is not None
     return source in TRUSTED_SOURCES or source == "config"
+
+
+def usable_saved_answer(
+    config: AppConfig | Path, store: dict[str, Any], question: str, saved: str | None
+) -> tuple[str | None, str]:
+    """(answer, source) the fill step may use for ``question``; answer is None when not trusted.
+
+    For an unlisted fact question the answer comes from this wording's own entry: the group entry
+    ``saved`` was read from may hold a look-alike's answer.
+    """
+    if not saved:
+        return None, ""
+    source = saved_source(store, question, saved)
+    if not saved_answer_allowed(config, store, question, source):
+        return None, source
+    if is_fact_question(question) and question_is_unlisted(config, question):
+        entry = store.get(_exact_key(store, question) or "")
+        saved = str(entry.get("answer") or "").strip() if isinstance(entry, dict) else ""
+    return saved or None, source
 
 
 _current_job: ContextVar[tuple[Path, dict[str, str]] | None] = ContextVar("answer_log_job", default=None)

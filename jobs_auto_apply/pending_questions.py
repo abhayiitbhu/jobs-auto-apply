@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import threading
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,8 @@ from .answers.fields import (
     infer_field_for_question,
     infer_field_input_type,
 )
+from .answers.guard import usable_saved_answer
+from .answers.labels import is_why_company_question
 from .answers.memory_store import sanitize_user_answer
 from .answers.validation import answer_usable
 from .application_questions import (
@@ -66,6 +69,12 @@ def _load(base_dir: Path, config: AppConfig | None = None) -> dict[str, Any]:
             return {"questions": {}}
         data = json.loads(raw)
         if isinstance(data, dict) and isinstance(data.get("questions"), dict):
+            # "Why you / why us" questions are tailored per job, never asked: drop any queued earlier.
+            data["questions"] = {
+                k: v
+                for k, v in data["questions"].items()
+                if not is_why_company_question(str((v or {}).get("question") or ""))
+            }
             return data
     except json.JSONDecodeError:
         logger.warning("Invalid %s — resetting to empty state", path.name)
@@ -112,6 +121,17 @@ def _coerce_pending_user_answer(
     kind = str(field.get("kind", "text"))
     options = [str(o).strip() for o in (field.get("options") or []) if str(o).strip()]
     opts_lower = {o.lower() for o in options}
+
+    if opts_lower and opts_lower <= {"yes", "no"}:
+        # A yes/no field keeps a yes/no reply, even when the label mentions years.
+        low = text.lower()
+        if low in ("yes", "y", "true") or re.match(r"^yes\b", low):
+            return next(o for o in options if o.lower() == "yes") if "yes" in opts_lower else "Yes"
+        if low in ("no", "n", "false") or re.match(r"^no\b", low):
+            return next(o for o in options if o.lower() == "no") if "no" in opts_lower else "No"
+
+    if text.lower() in opts_lower:
+        return next(o for o in options if o.lower() == text.lower())
 
     years = parse_years_numeric_value(text)
     if years is not None and re.search(r"\byears?\b", text, re.I):
@@ -215,7 +235,12 @@ def _saved_answer_covers_field(
     config: AppConfig | None,
 ) -> bool:
     """True when memory has an answer that can fill this live field (not merely stored)."""
-    saved = get_saved_answer(base_dir, label, field, config=config)
+    store = load_memory(base_dir).get("question_answers", {})
+    saved = get_saved_answer(base_dir, label, field, config=config, answers=store)
+    if not saved:
+        return False
+    # Same trust rule as the fill step: an answer it refuses must not hide the question from the queue.
+    saved = usable_saved_answer(config or base_dir, store, label, saved)[0]
     if not saved:
         return False
     if answer_usable(label, saved, field, config):
@@ -261,6 +286,9 @@ def queue_unanswered(
                 continue
             if is_generic_question_label(label):
                 logger.debug("Skipping generic placeholder question: %s", label)
+                continue
+            if is_why_company_question(label):
+                logger.debug("Skipping why-fit question (tailored per job, never queued): %s", label[:80])
                 continue
             if not has_dom_field and not is_plausible_application_question(label):
                 logger.debug("Skipping non-question label: %s", label[:80])
@@ -744,6 +772,35 @@ def _prompt_review_answer(
         click.echo("Invalid choice. Use k, e, or s.")
 
 
+def _claude_pending_answer(base_dir: Path, config: AppConfig, question: str, field: dict[str, Any]) -> str | None:
+    """One Claude call, no verifier, for a question rules, memory and Ollama left open."""
+    data = _load(base_dir, config)
+    entry = data.get("questions", {}).get(question_key(question))
+    if isinstance(entry, dict) and entry.get("claude_tried"):
+        return None
+
+    from .answers.llm_policy import effective_min_confidence
+    from .answers.validation import answer_acceptable_for_field
+    from .llm_answers import generate_llm_decision
+
+    llm = replace(config.llm, provider="anthropic", model=config.llm.pending_model, verifier_enabled=False)
+    claude = replace(config, llm=llm)
+    if hasattr(config, "base_dir"):
+        claude.base_dir = config.base_dir  # replace() reruns __post_init__, which resets base_dir to cwd
+    decision = generate_llm_decision(claude, question=question, field=field)
+    if not decision:
+        return None  # call failed: ask again next run
+    floor = min(config.llm.pending_min_confidence, effective_min_confidence(claude, question, field))
+    if decision.confidence >= floor and answer_acceptable_for_field(question, decision.answer, field):
+        if decision.confidence < effective_min_confidence(claude, question, field):
+            logger.info("Claude pending answer (confidence=%.2f): %s", decision.confidence, question[:60])
+        return decision.answer
+    if isinstance(entry, dict):
+        entry["claude_tried"] = True  # unsure once is unsure again; don't pay twice
+        _save(base_dir, data, config)
+    return None
+
+
 def answer_pending_groups_interactive(
     base_dir: Path,
     config: AppConfig | None = None,
@@ -826,6 +883,9 @@ def answer_pending_groups_interactive(
             draft = draft_result.fill
             stored_canonical = draft_result.canonical or ""
             draft_source = draft_result.source
+            if not draft and auto_pending and config.llm.pending_model:
+                draft = _claude_pending_answer(base_dir, config, primary, field)
+                draft_source = "claude" if draft else draft_source
 
         if auto_pending and draft:
             new_answer = draft

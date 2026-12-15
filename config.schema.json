@@ -89,9 +89,32 @@
         "$ref": "#/definitions/PlatformConfig"
       },
       "default": {}
+    },
+    "ats": {
+      "$ref": "#/definitions/AtsConfig",
+      "default": {
+        "sources": [
+          "hn",
+          "himalayas",
+          "remoteok"
+        ],
+        "companies": [],
+        "remote_only": false,
+        "keep_locations": [],
+        "skip_locations": [],
+        "max_age_days": 30,
+        "max_new_probes": 60,
+        "max_candidates": 300,
+        "himalayas_pages": 10,
+        "expected_salary": "",
+        "work_authorized_countries": [],
+        "hn_email": true,
+        "hn_email_daily_limit": 10,
+        "gmail_app_password": ""
+      }
     }
   },
-  "description": "AppConfig(user: 'UserConfig', resume: 'ResumeConfig', profile: 'ProfileConfig', compensation: 'CompensationConfig', cover_letter: 'CoverLetterConfig', cover_note: 'str', wellfound: 'PlatformConfig', naukri: 'PlatformConfig', hirist: 'PlatformConfig', instahyre: 'PlatformConfig', address: 'AddressConfig', llm: 'LLMConfig', whatsapp: 'WhatsAppConfig', telegram: 'TelegramConfig', application: 'ApplicationConfig', browser: 'BrowserConfig', auth: 'AuthConfig', state: 'StateConfig', paths: 'PathsConfig', answers: 'AnswersPolicyConfig', sites: 'dict[str, PlatformConfig]' = <factory>)",
+  "description": "AppConfig(user: 'UserConfig', resume: 'ResumeConfig', profile: 'ProfileConfig', compensation: 'CompensationConfig', cover_letter: 'CoverLetterConfig', cover_note: 'str', wellfound: 'PlatformConfig', naukri: 'PlatformConfig', hirist: 'PlatformConfig', instahyre: 'PlatformConfig', address: 'AddressConfig', llm: 'LLMConfig', whatsapp: 'WhatsAppConfig', telegram: 'TelegramConfig', application: 'ApplicationConfig', browser: 'BrowserConfig', auth: 'AuthConfig', state: 'StateConfig', paths: 'PathsConfig', answers: 'AnswersPolicyConfig', sites: 'dict[str, PlatformConfig]' = <factory>, ats: 'AtsConfig' = <factory>)",
   "$schema": "http://json-schema.org/draft-06/schema#",
   "definitions": {
     "UserConfig": {
@@ -170,7 +193,7 @@
           "default": ""
         },
         "years_experience": {
-          "type": "integer",
+          "type": "number",
           "default": 0
         },
         "core_skills": {
@@ -242,9 +265,16 @@
             "type": "string"
           },
           "default": []
+        },
+        "block_role_patterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
         }
       },
-      "description": "ProfileConfig(headline: 'str' = '', years_experience: 'int' = 0, core_skills: 'list[str]' = <factory>, target_roles: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, skip_companies: 'list[str]' = <factory>, skip_role_keywords: 'list[str]' = <factory>, keep_role_keywords: 'list[str]' = <factory>, skip_role_patterns: 'list[str]' = <factory>, require_role_keywords: 'list[str]' = <factory>, skip_no_experience_skills: 'list[str]' = <factory>, block_role_keywords: 'list[str]' = <factory>)"
+      "description": "ProfileConfig(headline: 'str' = '', years_experience: 'int' = 0, core_skills: 'list[str]' = <factory>, target_roles: 'list[str]' = <factory>, locations: 'list[str]' = <factory>, skip_companies: 'list[str]' = <factory>, skip_role_keywords: 'list[str]' = <factory>, keep_role_keywords: 'list[str]' = <factory>, skip_role_patterns: 'list[str]' = <factory>, require_role_keywords: 'list[str]' = <factory>, skip_no_experience_skills: 'list[str]' = <factory>, block_role_keywords: 'list[str]' = <factory>, block_role_patterns: 'list[str]' = <factory>)"
     },
     "CompensationConfig": {
       "type": "object",
@@ -268,9 +298,76 @@
         "expected_ctc_lpa": {
           "type": "number",
           "default": 0.0
+        },
+        "fx_to_inr": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "default": {
+            "USD": 85,
+            "EUR": 92,
+            "GBP": 108,
+            "CAD": 62,
+            "SGD": 64,
+            "AUD": 56,
+            "AED": 23,
+            "INR": 1
+          }
+        },
+        "remote_foreign": {
+          "$ref": "#/definitions/RemoteForeignPayConfig",
+          "default": {
+            "currency": "USD",
+            "floor": 40000,
+            "expected_min": 45000,
+            "expected_max": 55000,
+            "hourly_expected": 25
+          }
+        },
+        "abroad_floors": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "default": {
+            "US": 90000,
+            "GB": 41700,
+            "DE": 53100,
+            "NL": 74000,
+            "CA": 75000,
+            "SG": 100000,
+            "AE": 180000
+          }
         }
       },
-      "description": "CompensationConfig(current_ctc_lpa: 'float' = 0.0, current_fixed_lpa: 'float' = 0.0, current_variable_lpa: 'float' = 0.0, current_esops_lpa: 'float' = 0.0, expected_ctc_lpa: 'float' = 0.0)"
+      "description": "CompensationConfig(current_ctc_lpa: 'float' = 0.0, current_fixed_lpa: 'float' = 0.0, current_variable_lpa: 'float' = 0.0, current_esops_lpa: 'float' = 0.0, expected_ctc_lpa: 'float' = 0.0, fx_to_inr: 'dict[str, float]' = <factory>, remote_foreign: 'RemoteForeignPayConfig' = <factory>, abroad_floors: 'dict[str, float]' = <factory>)"
+    },
+    "RemoteForeignPayConfig": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string",
+          "default": "USD"
+        },
+        "floor": {
+          "type": "number",
+          "default": 40000
+        },
+        "expected_min": {
+          "type": "number",
+          "default": 45000
+        },
+        "expected_max": {
+          "type": "number",
+          "default": 55000
+        },
+        "hourly_expected": {
+          "type": "number",
+          "default": 25
+        }
+      },
+      "description": "Pay for remote work for a company outside India (usually as a contractor)."
     },
     "CoverLetterConfig": {
       "type": "object",
@@ -642,6 +739,10 @@
           "type": "boolean",
           "default": false
         },
+        "provider": {
+          "type": "string",
+          "default": "ollama"
+        },
         "base_url": {
           "type": "string",
           "default": "http://127.0.0.1:11434"
@@ -758,7 +859,7 @@
           "default": "data/faiss"
         }
       },
-      "description": "LLMConfig(enabled: 'bool' = False, base_url: 'str' = 'http://127.0.0.1:11434', model: 'str' = 'job-answers', verifier_model: 'str' = 'job-verify', verifier_enabled: 'bool' = True, temperature: 'float' = 0.05, max_tokens: 'int' = 256, keep_alive: 'str' = '30m', max_concurrency: 'int' = 2, auto_save: 'bool' = True, auto_answer_pending: 'bool' = True, retry_pending_jobs: 'bool' = True, prompt_pending_questions: 'bool' = False, min_confidence: 'float' = 0.92, min_confidence_rag_agree: 'float' = 0.88, vector_agree_score: 'float' = 0.8, min_confidence_new_experience: 'float' = 0.96, min_confidence_persist: 'float' = 0.98, plain_text_confidence: 'float' = 0.35, uncorroborated_confidence_cap: 'float' = 0.6, rag_agree_input_types: 'list[str]' = <factory>, use_faiss_memory: 'bool' = True, rag_top_k: 'int' = 3, rag_min_score: 'float' = 0.5, vector_auto_answer_score: 'float' = 0.92, embeddings_model: 'str' = 'sentence-transformers/all-MiniLM-L6-v2', faiss_index_dir: 'str' = 'data/faiss')"
+      "description": "LLMConfig(enabled: 'bool' = False, provider: 'str' = 'ollama', base_url: 'str' = 'http://127.0.0.1:11434', model: 'str' = 'job-answers', verifier_model: 'str' = 'job-verify', verifier_enabled: 'bool' = True, temperature: 'float' = 0.05, max_tokens: 'int' = 256, keep_alive: 'str' = '30m', max_concurrency: 'int' = 2, auto_save: 'bool' = True, auto_answer_pending: 'bool' = True, retry_pending_jobs: 'bool' = True, prompt_pending_questions: 'bool' = False, min_confidence: 'float' = 0.92, min_confidence_rag_agree: 'float' = 0.88, vector_agree_score: 'float' = 0.8, min_confidence_new_experience: 'float' = 0.96, min_confidence_persist: 'float' = 0.98, plain_text_confidence: 'float' = 0.35, uncorroborated_confidence_cap: 'float' = 0.6, rag_agree_input_types: 'list[str]' = <factory>, use_faiss_memory: 'bool' = True, rag_top_k: 'int' = 3, rag_min_score: 'float' = 0.5, vector_auto_answer_score: 'float' = 0.92, embeddings_model: 'str' = 'sentence-transformers/all-MiniLM-L6-v2', faiss_index_dir: 'str' = 'data/faiss')"
     },
     "WhatsAppConfig": {
       "type": "object",
@@ -932,8 +1033,7 @@
         },
         "max_parallel_platforms": {
           "type": "integer",
-          "default": 6,
-          "minimum": 1
+          "default": 6
         },
         "dry_run": {
           "type": "boolean",
@@ -979,6 +1079,18 @@
           "type": "boolean",
           "default": true
         },
+        "company_window_days": {
+          "type": "integer",
+          "default": 30
+        },
+        "company_max_per_window": {
+          "type": "integer",
+          "default": 10
+        },
+        "company_max_per_day": {
+          "type": "integer",
+          "default": 2
+        },
         "enrich_workers": {
           "type": "integer",
           "default": 4
@@ -998,7 +1110,7 @@
           }
         }
       },
-      "description": "ApplicationConfig(jobs_per_platform: 'int' = 0, max_jobs_per_run: 'int' = 0, require_review: 'bool' = False, review_dir: 'str' = 'data/review', delay_seconds_min: 'int' = 2, delay_seconds_max: 'int' = 6, daily_cap_per_platform: 'int' = 300, daily_caps: 'dict[str, int]' = <factory>, break_every_n_jobs: 'int' = 40, break_seconds_min: 'int' = 30, break_seconds_max: 'int' = 90, apply_workers: 'int' = 10, naukri_apply_workers: 'int' = 10, hirist_apply_workers: 'int' = 10, instahyre_apply_workers: 'int' = 5, parallel_platforms: 'bool' = False, max_parallel_platforms: 'int' = 6, dry_run: 'bool' = False, min_jd_score: 'float' = 0.0, skip_location_blocked: 'bool' = True, skip_ineligible_salary: 'bool' = True, min_inr_salary_lpa: 'float' = 25.0, apply_retries: 'int' = 1, retry_backoff_ms: 'int' = 1500, interactive_questions: 'bool' = True, confirm_new_answers: 'bool' = True, rag_answer_questions: 'bool' = True, one_job_per_company: 'bool' = True, enrich_workers: 'int' = 4, pipeline_apply: 'bool' = True, platform_delays: 'PlatformDelaysConfig' = <factory>)"
+      "description": "ApplicationConfig(jobs_per_platform: 'int' = 0, max_jobs_per_run: 'int' = 0, require_review: 'bool' = False, review_dir: 'str' = 'data/review', delay_seconds_min: 'int' = 2, delay_seconds_max: 'int' = 6, daily_cap_per_platform: 'int' = 300, daily_caps: 'dict[str, int]' = <factory>, break_every_n_jobs: 'int' = 40, break_seconds_min: 'int' = 30, break_seconds_max: 'int' = 90, apply_workers: 'int' = 10, naukri_apply_workers: 'int' = 10, hirist_apply_workers: 'int' = 10, instahyre_apply_workers: 'int' = 5, parallel_platforms: 'bool' = False, max_parallel_platforms: 'int' = 6, dry_run: 'bool' = False, min_jd_score: 'float' = 0.0, skip_location_blocked: 'bool' = True, skip_ineligible_salary: 'bool' = True, min_inr_salary_lpa: 'float' = 25.0, apply_retries: 'int' = 1, retry_backoff_ms: 'int' = 1500, interactive_questions: 'bool' = True, confirm_new_answers: 'bool' = True, rag_answer_questions: 'bool' = True, one_job_per_company: 'bool' = True, company_window_days: 'int' = 30, company_max_per_window: 'int' = 10, company_max_per_day: 'int' = 2, enrich_workers: 'int' = 4, pipeline_apply: 'bool' = True, platform_delays: 'PlatformDelaysConfig' = <factory>)"
     },
     "PlatformDelaysConfig": {
       "type": "object",
@@ -1151,6 +1263,87 @@
         }
       },
       "description": "AnswersPolicyConfig(notice_join_threshold_days: 'int' = 15, default_year_chip_options: 'list[str]' = <factory>)"
+    },
+    "AtsConfig": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "hn",
+            "himalayas",
+            "remoteok"
+          ]
+        },
+        "companies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "remote_only": {
+          "type": "boolean",
+          "default": false
+        },
+        "keep_locations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "skip_locations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "max_age_days": {
+          "type": "integer",
+          "default": 30
+        },
+        "max_new_probes": {
+          "type": "integer",
+          "default": 60
+        },
+        "max_candidates": {
+          "type": "integer",
+          "default": 300
+        },
+        "himalayas_pages": {
+          "type": "integer",
+          "default": 10
+        },
+        "expected_salary": {
+          "type": "string",
+          "default": ""
+        },
+        "work_authorized_countries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "hn_email": {
+          "type": "boolean",
+          "default": true
+        },
+        "hn_email_daily_limit": {
+          "type": "integer",
+          "default": 10
+        },
+        "gmail_app_password": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "description": "Company ATS boards (Greenhouse, Lever, Ashby) found through HN, Himalayas and RemoteOK."
     }
   }
 }

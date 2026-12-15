@@ -5,13 +5,14 @@ import contextlib
 import logging
 import socket
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 
 from playwright.async_api import BrowserContext, Page
 
 from .browser import new_worker_tab
 from .config import AppConfig
 from .run_issues import record_run_attempt
-from .technical_failures import clear_technical_failure, record_technical_failure
+from .technical_failures import clear_technical_failure, clear_unless_failed_since, record_technical_failure
 from .utils import JobListing, job_key
 
 logger = logging.getLogger("job_apply")
@@ -111,12 +112,47 @@ async def _apply_job_with_retries(
     max_attempts: int,
     retry_backoff_ms: int = 1500,
     label: str = "",
-) -> bool:
-    from .pacing import pace_before_apply, raise_if_blocked, record_applied
+) -> bool | None:
+    """Apply to ``job`` within its company's budget: True applied, None skipped, False failed."""
+    from .company_budget import release, try_claim
 
     prefix = f"{label} " if label else ""
+    claim, reason = try_claim(config, source=job.source, company=job.company, title=job.title)
+    if claim is None:
+        logger.info("%sSkipping %s @ %s — company budget: %s", prefix, job.title, job.company, reason)
+        record_run_attempt(job_key(job.source, job.job_id))
+        return None
+    try:
+        return await _apply_claimed(
+            job,
+            config,
+            page,
+            context,
+            apply_one,
+            max_attempts=max_attempts,
+            retry_backoff_ms=retry_backoff_ms,
+            prefix=prefix,
+        )
+    finally:
+        release(claim)
+
+
+async def _apply_claimed(
+    job: JobListing,
+    config: AppConfig,
+    page: Page,
+    context: BrowserContext | None,
+    apply_one: ApplyFn,
+    *,
+    max_attempts: int,
+    retry_backoff_ms: int,
+    prefix: str,
+) -> bool | None:
+    from .pacing import pace_before_apply, raise_if_blocked, record_applied
+
     network_retries = 0
     attempt = 0
+    started = datetime.now(timezone.utc)
     while attempt < max_attempts:
         attempt += 1
         await pace_before_apply(config, job.source)
@@ -185,6 +221,8 @@ async def _apply_job_with_retries(
             return True
         if result is None:
             record_run_attempt(job_key(job.source, job.job_id))
+            # Skipped (needs answers, already applied...): an older failure no longer describes this job.
+            clear_unless_failed_since(config.base_dir, job_key(job.source, job.job_id), started)
             return None
         if attempt < max_attempts:
             logger.warning(

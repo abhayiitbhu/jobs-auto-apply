@@ -76,7 +76,8 @@ def needs_review_answer(question: str, answer: str) -> bool:
     if re.search(r"^no verified\b", a, re.I) and (is_skill_years_question(q) or input_type == "years_numeric"):
         return True
     if len(a) > 150 and any(
-        token in q
+        # Whole words: "non-AI" and "know" are not "no".
+        re.search(rf"(?<![a-z]){re.escape(token)}(?![a-z])", q)
         for token in (
             "how many",
             "years",
@@ -187,6 +188,7 @@ def answer_acceptable_for_field(
     question: str,
     answer: str,
     field: dict[str, Any],
+    config: AppConfig | None = None,
 ) -> bool:
     """Reject resume dumps, placeholders, and answers that don't fit field options."""
     if not answer or is_placeholder_answer(answer):
@@ -199,7 +201,7 @@ def answer_acceptable_for_field(
         return True
     if needs_review_answer(question, answer):
         return False
-    return saved_answer_fits_field(answer, field)
+    return saved_answer_fits_field(answer, field, config)
 
 
 def _answer_is_exact_option(answer: str, field: dict[str, Any]) -> bool:
@@ -212,6 +214,25 @@ def _answer_is_exact_option(answer: str, field: dict[str, Any]) -> bool:
     return any(re.sub(r"\s+", " ", str(opt).strip().lower()) == want for opt in options)
 
 
+def option_misfit(answer: str, field: dict[str, Any]) -> bool:
+    """A worded answer that names none of a choice field's options ("No" for a list of office cities).
+
+    Answers with digits are left to the range / salary / notice matchers. Free-text fields
+    are skipped: their options are only suggestions ("Bengaluru" with ["Bangalore", ...]).
+    """
+    if field.get("kind") in ("text", "short_text", "input", "textarea", "number", "autocomplete"):
+        return False
+
+    def norm(text: object) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip()
+
+    options = [norm(o) for o in field.get("options") or [] if norm(o)]
+    want = norm(answer)
+    if not options or not want or re.search(r"\d", want):
+        return False
+    return not any(want in o or o in want for o in options)
+
+
 def saved_answer_fits_field(
     answer: str,
     field: dict[str, Any],
@@ -219,6 +240,8 @@ def saved_answer_fits_field(
 ) -> bool:
     """Reject cross-group reuse when a text answer cannot fill a Yes/No control."""
     label = str(field.get("label", ""))
+    if option_misfit(answer, field):
+        return False
     if not compensation_answer_compatible(label, answer):
         return False
     if is_pincode_field(label):
@@ -297,9 +320,13 @@ def saved_answer_fits_field(
         if re.fullmatch(r"(yes|no)", answer.strip(), re.I):
             return False
     kind = str(field.get("kind", "text"))
+    options = [str(o).strip() for o in field.get("options", []) if str(o).strip()]
+    if kind == "select" and options:
+        # A dropdown with listed options takes only one of them, same as a radio group:
+        # a saved company name must not pass for a Yes/No dropdown.
+        kind = "radio"
     if kind in ("radio", "checkbox") and len(answer.strip()) > 80:
         return False
-    options = [str(o).strip() for o in field.get("options", []) if str(o).strip()]
     a = answer.strip().lower()
     if kind in ("text", "short_text", "textarea") and options:
         opts = [o.lower() for o in options]

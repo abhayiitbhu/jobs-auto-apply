@@ -27,6 +27,12 @@ def finalize_answer_for_field(
         return None
 
     field = enrich_field_for_llm(field)
+    # A plain Yes/No on a Yes/No control needs no mapping. Mapping it as a number drops it
+    # on questions such as "Do you have 8+ years of experience?".
+    options = {str(o).strip().lower(): str(o).strip() for o in field.get("options") or []}
+    if set(options) == {"yes", "no"} and text.lower() in options:
+        return options[text.lower()], options[text.lower()]
+
     # Open free-text fields have no canonical/fill distinction (the canonical slot
     # exists to map a stored value onto choice/chip option labels). When the model
     # returns a canonical that differs from its actual answer — e.g. answer "Yes",
@@ -42,6 +48,6 @@ def finalize_answer_for_field(
         return None
 
     fill = resolve_fill_answer(stored, field, config)
-    if not fill or not answer_acceptable_for_field(question, fill, field):
+    if not fill or not answer_acceptable_for_field(question, fill, field, config):
         return None
     return fill, stored

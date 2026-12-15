@@ -7,6 +7,7 @@ from typing import Any
 import click
 
 from ..config import AppConfig
+from ..pay_policy import indian_ctc_answer
 from .chips import is_chip_range_label
 from .config_answers import authoritative_config_answer
 from .draft import DraftResult, draft_answers_for_fields
@@ -17,9 +18,8 @@ from .guard import (
     is_fact_question,
     log_answer,
     question_is_unlisted,
-    saved_answer_allowed,
-    saved_source,
     set_log_job,
+    usable_saved_answer,
 )
 from .interactive import prompt_confirm_new_answer
 from .interview_dates import nearest_interview_date_answer
@@ -38,7 +38,7 @@ from .persist_policy import (
     effective_persist_threshold,
     rag_rule_persist_confidence,
 )
-from .validation import answer_acceptable_for_field, is_placeholder_answer
+from .validation import answer_acceptable_for_field, is_placeholder_answer, option_misfit
 
 logger = logging.getLogger("job_apply")
 
@@ -151,8 +151,9 @@ def _tailored_join_answer(
     jd: str,
     company: str,
     job_title: str,
+    question: str = "",
 ) -> str | None:
-    """Generate a per-job 'why do you want to join us' answer (not persisted)."""
+    """Generate a per-job 'why join us' / 'why you fit' answer to ``question`` (not persisted)."""
     from ..llm_answers import generate_join_reason
 
     company_about = ""
@@ -165,6 +166,7 @@ def _tailored_join_answer(
         company=company,
         jd=jd,
         company_about=company_about,
+        question=question,
     )
 
 
@@ -211,6 +213,15 @@ async def resolve_question_answers(
             sources[label] = "rule:interview_date"
             logger.info("Nearest interview date %r for: %s", interview_date, label[:60])
             continue
+        # Before saved answers: those hold one fixed figure, this one follows the job's posted range.
+        job_ctc = indian_ctc_answer(config, job, label)
+        if job_ctc:
+            fill_value = resolve_fill_answer(job_ctc, field, config) or job_ctc
+            if answer_acceptable_for_field(label, fill_value, field):
+                answers[label] = fill_value
+                sources[label] = "rule:job_pay"
+                logger.info("Pay answer %s from the job's posted range for: %s", fill_value, label[:60])
+                continue
         saved = get_saved_answer(
             config.base_dir,
             label,
@@ -219,10 +230,10 @@ async def resolve_question_answers(
             answers=answers_store,
             group_index=group_index,
         )
-        origin = saved_source(answers_store, label, saved) if saved else ""
-        if saved and not saved_answer_allowed(config, answers_store, label, origin):
+        trusted, origin = usable_saved_answer(config, answers_store, label, saved)
+        if saved and not trusted:
             logger.info("Saved answer from %s not trusted for a factual question: %s", origin or "?", label[:60])
-            saved = None
+        saved = trusted
         if saved and is_chip_range_label(saved):
             saved = canonicalize_stored_answer(label, saved, field, config)
             save_answer(
@@ -232,6 +243,10 @@ async def resolve_question_answers(
                 company=company,
                 job_title=job_title,
             )
+        if saved and option_misfit(resolve_fill_answer(saved, field, config) or saved, field):
+            # e.g. "No" saved when the form showed Yes/No, now the same question lists office cities.
+            logger.info("Saved answer %r fits none of the options for: %s", saved, label[:60])
+            saved = None
         if saved and not is_placeholder_answer(saved):
             # get_saved_answer already validates fit (group matches) and honors
             # user-reviewed answers (exact matches), so trust its output here
@@ -292,6 +307,7 @@ async def resolve_question_answers(
                     jd=jd,
                     company=company,
                     job_title=job_title,
+                    question=label,
                 )
                 if tailored and answer_acceptable_for_field(label, tailored, field):
                     answers[label] = tailored

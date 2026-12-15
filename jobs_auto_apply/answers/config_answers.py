@@ -58,6 +58,10 @@ def compensation_answer(config: AppConfig, question: str, field: dict[str, Any] 
     if want == "expected":
         return format_lpa(comp.expected_ctc_lpa)
     if want == "current":
+        from ..pay_policy import asks_fixed_only
+
+        if asks_fixed_only(question) and comp.current_fixed_lpa:
+            return format_lpa(comp.current_fixed_lpa)
         return format_lpa(comp.current_ctc_lpa)
     if want == "both":
         input_type = infer_field_input_type(question, field or {})

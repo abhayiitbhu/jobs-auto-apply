@@ -16,9 +16,11 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+from .run_issues import run_cycle_id
 
 logger = logging.getLogger("job_apply")
 
@@ -56,6 +58,7 @@ def record_technical_failure(
         return
     path = technical_failures_path(base_dir)
     now = datetime.now(timezone.utc).isoformat()
+    run = run_cycle_id(source)
     with _lock:
         data = _load(path)
         failures = data["failures"]
@@ -70,11 +73,15 @@ def record_technical_failure(
                 "first_seen": now,
                 "last_seen": now,
                 "count": 1,
+                "run": run,
             }
         else:
             entry["reason"] = reason
             entry["last_seen"] = now
-            entry["count"] = int(entry.get("count", 0)) + 1
+            # Retries within one run are one failed cycle.
+            if entry.get("run") != run:
+                entry["count"] = int(entry.get("count", 0)) + 1
+                entry["run"] = run
             if company and not entry.get("company"):
                 entry["company"] = company
             if url and not entry.get("url"):
@@ -114,6 +121,14 @@ def clear_technical_failure(base_dir: Path, job_key: str) -> bool:
         )
     logger.info("Cleared technical failure for %s (now applied/resolved)", job_key)
     return True
+
+
+def clear_unless_failed_since(base_dir: Path, job_key: str, since: datetime) -> bool:
+    """Clear a job's old failure unless this attempt (started at ``since``) logged a fresh one."""
+    entry = _load(technical_failures_path(base_dir))["failures"].get(job_key)
+    if entry is None or str(entry.get("last_seen", "")) >= since.isoformat():
+        return False
+    return clear_technical_failure(base_dir, job_key)
 
 
 def _job_id_from_url(url: str) -> str:
@@ -194,7 +209,55 @@ def clear_technical_failures_for_job(
     return removed
 
 
+# A job whose apply failed in this many cycles is left alone for STUCK_COOLDOWN, then tried once more.
+STUCK_AFTER = 2
+STUCK_COOLDOWN = timedelta(days=3)
+
+
+def stuck_job_keys(base_dir: Path, now: datetime | None = None) -> set[str]:
+    """Job keys to skip: retrying them every cycle only repeats the same failure."""
+    now = now or datetime.now(timezone.utc)
+    stuck: set[str] = set()
+    for key, entry in _load(technical_failures_path(base_dir))["failures"].items():
+        try:
+            count = int(entry.get("count", 0))
+            last = datetime.fromisoformat(str(entry.get("last_seen", "")))
+        except (TypeError, ValueError):
+            continue
+        if count >= STUCK_AFTER and now - last < STUCK_COOLDOWN:
+            stuck.add(key)
+    return stuck
+
+
+# An entry not seen for this long is a job that stopped appearing: nothing will ever clear it.
+STALE_AFTER = timedelta(days=14)
+
+
+def prune_stale_failures(base_dir: Path, now: datetime | None = None) -> int:
+    """Drop entries last seen more than STALE_AFTER ago; return how many."""
+    cutoff = (now or datetime.now(timezone.utc)) - STALE_AFTER
+    path = technical_failures_path(base_dir)
+    with _lock:
+        data = _load(path)
+        stale = []
+        for key, entry in data["failures"].items():
+            try:
+                if datetime.fromisoformat(str(entry.get("last_seen", ""))) < cutoff:
+                    stale.append(key)
+            except (TypeError, ValueError):
+                continue
+        for key in stale:
+            del data["failures"][key]
+        if stale:
+            path.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+    return len(stale)
+
+
 def load_technical_failures(base_dir: Path) -> list[dict[str, Any]]:
+    prune_stale_failures(base_dir)
     items = list(_load(technical_failures_path(base_dir))["failures"].values())
     items.sort(key=lambda e: str(e.get("last_seen", "")), reverse=True)
     return items

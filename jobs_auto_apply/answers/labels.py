@@ -16,6 +16,11 @@ _WHY_JOIN_PATTERNS = (
     re.compile(r"\bwhy\b.{0,40}\b(interested|excited|keen|drawn|passionate)\b", re.I),
     re.compile(r"\bwhy\b.{0,20}\b(this|our)\b.{0,16}\b(company|role|team|position|us|opportunity)\b", re.I),
     re.compile(r"\bwhat\b.{0,24}\b(excites|interests|draws|attracts|motivates|appeals?)\b.{0,20}\byou\b", re.I),
+    # Fit and self-pitch questions: "why you are a great fit", "what makes you a strong fit".
+    re.compile(r"\b(great|good|strong|right|ideal|best)\s+(fit|match|candidate)\b", re.I),
+    re.compile(r"\bwhy\b.{0,30}\b(fit|hire you|choose you|select you)\b", re.I),
+    re.compile(r"\btell (us|me) (a bit |a little )?about (you|yourself)\b", re.I),
+    re.compile(r"\b(project|thing|work)\b.{0,30}\bproud\b|\bproud\b.{0,30}\b(project|built|work)", re.I),
 )
 
 GENERIC_QUESTION_LABELS = frozenset(
@@ -92,7 +97,8 @@ _interactive_prompt_lock = interactive_prompt_lock
 
 
 def is_why_company_question(label: str) -> bool:
-    """True for "why do you want to join / work here / interested in this role" prompts.
+    """True for "why do you want to join / work here / interested in this role" prompts, and
+    self-pitch ones: "why you are a great fit", "tell us about yourself", "a project you're proud of".
 
     These are tailored per job from the JD + company "about" rather than answered
     from saved memory or queued for manual review.

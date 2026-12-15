@@ -12,6 +12,7 @@ Everything is **domain-agnostic**: the role filters, skill mappings, answer engi
 | Instahyre | One-click apply on the opportunities feed |
 | Work at a Startup | Message to the founder, one best-match role per company (`login --platform workatastartup` first) |
 | Cutshort | Message to the recruiter from the job page (`python main.py login --platform cutshort`, then `run --platform cutshort`) |
+| Company ATS (`ats`): Greenhouse, Lever, Ashby | Finds companies through HN "Who is hiring", Himalayas and RemoteOK, reads their boards from the public job APIs, fills the company's own form. CAPTCHA, email-code and email-only jobs go to `data/ats_manual.md` to apply by hand. No login. See `ats:` in config |
 | TokyoDev, Japan Dev, NaukriGulf, LHH, Weekday | Generic board engine: collects job links from `search_urls`, applies on-site only; jobs that link out to a company career site are always skipped (`sites:` in config) |
 | Lemon.io, TopHire, Arc.dev, Underdog.io, Turing, Toptal | Talent networks: one-time "join" application, submitted once (`sites:` in config) |
 
@@ -164,7 +165,7 @@ Copy `config.example.yaml` to `config.yaml` and edit. Top-level sections:
 |---------|---------|
 | `user` | Name, email, phone, LinkedIn/GitHub — used to fill application forms. `phone_country_code` (e.g. `+91`) formats the phone in cover-letter signatures; `expected_display_name` defaults to your first name. |
 | `profile` | Core skills, roles, headline used for matching and cover notes, plus the role-filter keys (`keep_role_keywords`, `skip_role_keywords`, `skip_role_patterns`, `skip_no_experience_skills` — see "Role filtering"). |
-| `compensation` | Current/expected CTC (used for CTC questions and cover letter). |
+| `compensation` | Current/expected CTC (CTC questions, cover letter), plus floors and answers for jobs paid in other currencies: `remote_foreign` (remote for a foreign company), `abroad_floors` (onsite, per country), `fx_to_inr`. A posted pay range is answered at its midpoint, never below the floor. |
 | `cover_letter` | Cover note mode (`dynamic` / `template`), reference letter path, and options. |
 | `auth`, `browser` | Login method and Chrome-profile / Playwright browser settings. |
 | `paths` | Locations of `application_facts`, `user_memory.json`, `pending_questions.json`, etc. |
@@ -333,6 +334,8 @@ Created under `data/` (paths configurable in `config.paths`):
 | `data/telegram_offset.json` | Last processed Telegram `getUpdates` offset (survives `serve --reload`). |
 | `data/sessions/` | Saved browser sessions (Option B login). |
 | `data/faiss/` | FAISS vector index for RAG over prior answers. |
+| `data/ats_companies.json` | Greenhouse/Lever/Ashby boards found so far, and company names already checked. |
+| `data/ats_manual.json`, `data/ats_manual.md` | Jobs to apply to by hand: CAPTCHA, email code, salary question, or an HN post with no ATS link. |
 | `data/applied_*.json`, `data/run.log` | Applied-job ledger and run log. |
 
 ## Scripts

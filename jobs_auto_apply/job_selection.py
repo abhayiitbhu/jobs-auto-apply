@@ -9,7 +9,15 @@ from typing import Any, Protocol, TypeVar
 from .config import AppConfig
 from .cover_letter import _match_skills, _pick_roles_for_jd
 from .profile_data import ResumeFacts, load_resume_facts
-from .salary import eligibility_summary, is_job_salary_eligible, job_eligibility, parse_salary_ranges
+from .salary import (
+    ForeignFloors,
+    eligibility_summary,
+    floors_from_config,
+    is_job_salary_eligible,
+    job_eligibility,
+    job_where,
+    parse_salary_ranges,
+)
 from .utils import company_key
 
 logger = logging.getLogger("job_apply")
@@ -42,13 +50,19 @@ def job_text(job: ScorableJob) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def _salary_component(text: str, meta: dict[str, Any], *, min_inr_lpa: float) -> tuple[float, str]:
+def _salary_component(
+    text: str, meta: dict[str, Any], *, min_inr_lpa: float, floors: ForeignFloors | None = None
+) -> tuple[float, str]:
     if meta.get("location_blocked"):
         return 0.0, "location blocked"
     if meta.get("salary_eligible") is False:
         return 1.0, meta.get("salary_reason", "low salary")
 
-    elig = meta if "salary_eligible" in meta else eligibility_summary(text, min_inr_lpa=min_inr_lpa)
+    elig = (
+        meta
+        if "salary_eligible" in meta
+        else eligibility_summary(text, min_inr_lpa=min_inr_lpa, floors=floors, **job_where(meta))
+    )
     if not elig.get("salary_eligible", True):
         return 1.0, elig.get("salary_reason", "low salary")
 
@@ -106,8 +120,13 @@ def score_job(config: AppConfig, job: T, *, facts: ResumeFacts | None = None) ->
     meta = dict(job.meta or {})
     min_lpa = config.application.min_inr_salary_lpa
 
-    if not is_job_salary_eligible(jd=text, meta=meta, min_inr_lpa=min_lpa):
-        reason = meta.get("salary_reason") or job_eligibility(jd=text, meta=meta, min_inr_lpa=min_lpa)["salary_reason"]
+    if not is_job_salary_eligible(jd=text, meta=meta, min_inr_lpa=min_lpa, floors=floors_from_config(config)):
+        reason = (
+            meta.get("salary_reason")
+            or job_eligibility(jd=text, meta=meta, min_inr_lpa=min_lpa, floors=floors_from_config(config))[
+                "salary_reason"
+            ]
+        )
         return JobFitScore(
             total=0.0,
             salary=0.0,
@@ -125,7 +144,7 @@ def score_job(config: AppConfig, job: T, *, facts: ResumeFacts | None = None) ->
             reason=meta.get("block_reason", "ineligible"),
         )
 
-    salary_s, salary_reason = _salary_component(text, meta, min_inr_lpa=min_lpa)
+    salary_s, salary_reason = _salary_component(text, meta, min_inr_lpa=min_lpa, floors=floors_from_config(config))
     profile_s, profile_reason = _profile_component(config, facts, text, job.title)
     total = salary_s * 0.30 + profile_s * 0.70
 
@@ -153,6 +172,7 @@ def pick_best_per_company(
     jobs: list[T],
     *,
     facts: ResumeFacts | None = None,
+    one_per_company: bool | None = None,
 ) -> tuple[list[T], list[tuple[T, T, str]]]:
     """
     Return (winners, skipped) where skipped is (job, winner, reason).
@@ -161,7 +181,9 @@ def pick_best_per_company(
     if not jobs:
         return [], []
 
-    if not config.application.one_job_per_company:
+    if one_per_company is None:
+        one_per_company = config.application.one_job_per_company
+    if not one_per_company:
         eligible = [j for j in jobs if score_job(config, j, facts=facts).eligible]
         ineligible = [j for j in jobs if not score_job(config, j, facts=facts).eligible]
         skipped = [(j, j, "ineligible") for j in ineligible]
@@ -213,21 +235,32 @@ def pick_best_per_company(
     return winners, skipped
 
 
+# Big boards with many listings per company: apply to every fitting role there.
+NO_COMPANY_LIMIT = frozenset({"naukri", "hirist", "instahyre"})
+
+
+def company_limit_applies(config: AppConfig, source: str) -> bool:
+    """Whether one role per company holds on this platform."""
+    return bool(config.application.one_job_per_company) and source not in NO_COMPANY_LIMIT
+
+
 def best_new_per_company(config: AppConfig, jobs: list[T]) -> list[T]:
-    """The best-fitting job at each company not applied to yet, in the order given.
+    """The best-fitting job at each company not applied to yet on the job's platform, in the order given.
 
     Agency posts group by ``meta["client_name"]``, the employer they hire for.
     """
     if not config.application.one_job_per_company:
         return jobs
-    applied = load_applied_companies(config.applied_jobs_path)
+    applied: dict[str, set[str]] = {}
     by_id: dict[str, T] = {}
     keyed = []
     for job in jobs:
         name = str(job.meta.get("client_name") or job.company)
         if company_key(name) == company_key("Unknown company"):
             name = ""  # an unread name is not a shared employer
-        if company_key(name) in applied:
+        if job.source not in applied:
+            applied[job.source] = load_applied_companies(config.applied_jobs_path, source=job.source)
+        if company_key(name) in applied[job.source]:
             continue
         by_id[job.job_id] = job
         keyed.append(replace(job, company=name))
@@ -235,7 +268,11 @@ def best_new_per_company(config: AppConfig, jobs: list[T]) -> list[T]:
     return [job for job_id, job in by_id.items() if job_id in winners]
 
 
-def load_applied_companies(applied_jobs_path) -> set[str]:
+def load_applied_companies(applied_jobs_path, *, source: str) -> set[str]:
+    """Companies already in the history of one platform (``source``, e.g. "naukri").
+
+    One role per company holds per platform: a company applied to on Naukri is still open on Hirist.
+    """
     from pathlib import Path
 
     path = Path(applied_jobs_path)
@@ -244,6 +281,8 @@ def load_applied_companies(applied_jobs_path) -> set[str]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     keys: set[str] = set()
     for entry in payload.get("history", []):
+        if entry.get("source") != source:
+            continue
         company = str(entry.get("company", ""))
         ck = company_key(company)
         if ck:

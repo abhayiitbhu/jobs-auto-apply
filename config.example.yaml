@@ -71,6 +71,9 @@ profile:
   # Use for anything plain keywords can't express. Invalid regexes are ignored.
   skip_role_patterns: []
     # - '\bintern(ship)?\b'
+  # Raw regexes that block a title even when a keep anchor matches it.
+  block_role_patterns: []
+    # - '^\W*staff\b'   # "Staff Engineer" blocked, "Senior/Staff Engineer" kept
   # Skills/domains you have NO experience in: a title about one of these is skipped
   # unless it also names a skill you have. Empty by default. Backend example:
   skip_no_experience_skills: []
@@ -82,7 +85,22 @@ compensation:                  # all in LPA (lakhs per annum); set your own figu
   current_fixed_lpa: 0
   current_variable_lpa: 0
   current_esops_lpa: 0
-  expected_ctc_lpa: 0
+  expected_ctc_lpa: 0          # answered when an Indian job posts no range
+  # Jobs paid in another currency. Amounts are yearly, in full units (not lakhs).
+  fx_to_inr: {USD: 85, EUR: 92, GBP: 108, CAD: 62, SGD: 64, AUD: 56, AED: 23}   # rough rates, update now and then
+  remote_foreign:                # remote work for a company outside India (usually as a contractor)
+    currency: USD
+    floor: 40000                 # skip if the posted range tops out below this (hourly pay: x2000)
+    expected_min: 45000          # answered when no range is posted: "USD 45,000–55,000 per year"
+    expected_max: 55000
+    hourly_expected: 25          # answered to hourly-rate questions when no range is posted
+  # Onsite jobs abroad: lowest yearly pay per country, in its own currency. About the
+  # work-visa minimum for 2027 (UK £41,700; DE Blue Card €53,100; NL €6,168/month;
+  # SG EP rises with age). US, CA and AE have no single minimum: market-based guesses.
+  abroad_floors: {US: 90000, GB: 41700, DE: 53100, NL: 74000, CA: 75000, SG: 100000, AE: 180000}
+  # Salary answers: a posted range is answered at its midpoint (never below the floor,
+  # never above the range's top), in the currency the question asks for. Current pay is
+  # never told to foreign employers. India's floor is application.min_inr_salary_lpa.
 
 cover_letter:
   mode: dynamic          # dynamic | template
@@ -257,7 +275,13 @@ application:
   confirm_new_answers: true    # Wellfound: confirm suggested answers before applying
                                 # Naukri/Hirist: queue new questions and prompt grouped at end of run
   rag_answer_questions: true   # RAG suggestions feed LLM; still requires llm.min_confidence or question is queued
-  one_job_per_company: true
+  one_job_per_company: true   # startup boards (Wellfound, YC, Cutshort, TokyoDev): one role per company
+  # Every platform shares one budget per company, so its recruiters are not flooded:
+  # one apply per role (same title posted per city = one), ceil(sqrt(fitting openings seen))
+  # applies per company in the window (1 opening: 1, 4: 2, 25: 5, 100: 10), spread over days.
+  company_window_days: 30
+  company_max_per_window: 10   # 0 = no window budget (one-per-role and per-day cap still apply)
+  company_max_per_day: 2
   enrich_workers: 1
   dry_run: true
   min_jd_score: 0.45   # skip when JD-vs-resume fit is below this; 0 = off
@@ -265,6 +289,7 @@ application:
 # Ollama local models — run: ./scripts/setup_ollama_models.sh
 llm:
   enabled: true
+  provider: ollama   # or anthropic: set ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN in .env and use claude-* model names
   base_url: "http://127.0.0.1:11434"
   model: job-answers
   # Set verifier_model to "job-answers" to reuse the primary model (only one
@@ -272,6 +297,10 @@ llm:
   # smaller verifier if you have RAM headroom (run setup_ollama_models.sh).
   verifier_model: job-verify
   verifier_enabled: true   # double-checks only high-risk fields (CTC, employer, years)
+  # Claude model for questions still pending after rules, memory and Ollama: one call
+  # each, no verifier. Needs ANTHROPIC_* in .env. "" = off.
+  pending_model: ""
+  pending_min_confidence: 0.8   # last step (Claude): accept valid answers at or above this; below it the question stays pending
   temperature: 0.05
   max_tokens: 256
   keep_alive: "30m"        # keep model loaded between calls (avoids reload latency)
@@ -280,10 +309,10 @@ llm:
   auto_answer_pending: true
   prompt_pending_questions: false
   retry_pending_jobs: true
-  min_confidence: 0.92
-  min_confidence_rag_agree: 0.88
-  vector_agree_score: 0.80   # accept when a similar past answer agrees with the LLM
-  min_confidence_new_experience: 0.96
+  min_confidence: 0.95
+  min_confidence_rag_agree: 0.92
+  vector_agree_score: 0.85   # accept when a similar past answer agrees with the LLM
+  min_confidence_new_experience: 0.98
   min_confidence_persist: 0.98   # only write LLM/RAG drafts to user_memory above this
   plain_text_confidence: 0.35
   uncorroborated_confidence_cap: 0.6  # cap LLM confidence when no RAG/vector/verifier backs it (fills, but won't persist)
@@ -299,7 +328,7 @@ llm:
   rag_top_k: 3
   # Minimum composite similarity score (0..1) a retrieved prior answer must reach.
   # 0.0 disables the cutoff and returns all top-k matches.
-  rag_min_score: 0.0
+  rag_min_score: 0.6
   vector_auto_answer_score: 0.92
   embeddings_model: sentence-transformers/all-MiniLM-L6-v2
   faiss_index_dir: data/faiss
@@ -380,9 +409,34 @@ sites:
   naukrigulf:     {enabled: false, filters: {search_urls: ["https://www.naukrigulf.com/software-engineer-jobs"]}}
   lhh:            {enabled: false, filters: {search_urls: []}}      # paste your LHH search URL(s)
   weekday:        {enabled: false, filters: {search_urls: []}}      # paste your Weekday feed URL(s)
+  ats:            {enabled: false}  # Greenhouse/Lever/Ashby company boards: settings in `ats:` below
   lemon:          {enabled: false}
   tophire:        {enabled: false}
   arc:            {enabled: false}
   underdog:       {enabled: false}
   turing:         {enabled: false}
   toptal:         {enabled: false}
+
+# ---------------------------------------------------------------------------
+# Company ATS boards (enable with sites.ats.enabled). Companies are found through
+# HN "Who is hiring", Himalayas and RemoteOK; their open jobs are read from the
+# public Greenhouse/Lever/Ashby APIs and the company's own form is filled.
+# Jobs that need a person (CAPTCHA, email code, salary question, email-only HN
+# post) are listed in data/ats_manual.md.
+# ---------------------------------------------------------------------------
+ats:
+  sources: [hn, himalayas, remoteok]
+  companies: []                 # extra boards: "greenhouse:gitlab", "lever:palantir", "ashby:ramp" or a board URL
+  remote_only: false            # true = only postings marked remote
+  keep_locations: []            # regexes; empty = any location
+  skip_locations: []            # regexes, e.g. ["\\bUS\\b", "United States"]
+  max_age_days: 30
+  max_new_probes: 60            # company names checked for a board per discovery (every 6 h)
+  max_candidates: 300
+  himalayas_pages: 10
+  expected_salary: ""           # fixed answer to every salary question; empty = from compensation (posted range, location)
+  work_authorized_countries: [] # empty = address.country; work-permit/sponsorship questions are answered truthfully from it
+  # Email-only HN "Who is hiring" posts get a short note + your resume from user.email (Gmail).
+  hn_email: true
+  hn_email_daily_limit: 10
+  gmail_app_password: ""        # Google Account > Security > App passwords (or env GMAIL_APP_PASSWORD); empty = no emails

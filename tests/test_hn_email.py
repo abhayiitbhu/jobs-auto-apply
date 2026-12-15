@@ -1,0 +1,102 @@
+"""Email-only HN posts: who gets mailed, what is sent, and that nothing is sent twice."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import jobs_auto_apply.answers  # noqa: F401  (import order avoids a cycle)
+from jobs_auto_apply import llm_answers
+from jobs_auto_apply.ats import hn_email
+from jobs_auto_apply.ats.manual import add_manual, load_manual
+from jobs_auto_apply.config import load_config
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class AddressTest(unittest.TestCase):
+    def test_hiring_address_beats_others(self):
+        text = "Questions: support@acme.io. Apply: jobs@acme.io or roman@acme.io."
+        self.assertEqual(hn_email.pick_address(text), "jobs@acme.io")
+
+    def test_no_reply_is_never_used(self):
+        self.assertEqual(hn_email.pick_address("noreply@acme.io"), "")
+        self.assertEqual(hn_email.pick_address("Email: roman@altfunding.com."), "roman@altfunding.com")
+
+    def test_region_limited_remote_is_skipped(self):
+        self.assertTrue(hn_email.region_ok("Taskdesk | Software Engineer | REMOTE (US or anywhere) | Full-time"))
+        self.assertTrue(hn_email.region_ok("Revieve | Senior Infrastructure Engineer | REMOTE | Full-time"))
+        self.assertFalse(hn_email.region_ok("NetBird | Staff Engineer | Berlin | HYBRID or REMOTE (Europe)"))
+        self.assertFalse(hn_email.region_ok("Acme | Backend Engineer | REMOTE | US only"))
+
+    def test_full_time_role_is_picked_from_a_list(self):
+        config = load_config(ROOT / "config.example.yaml")
+        header = "Taskdesk | Software Engineer, Student Software Engineer (part-time) | REMOTE (US or anywhere)"
+        with patch("jobs_auto_apply.ats.discover.title_wanted", side_effect=lambda _c, t: "engineer" in t.lower()):
+            self.assertEqual(hn_email.pick_role(config, header), "Software Engineer")
+
+    def test_role_from_header(self):
+        self.assertEqual(
+            hn_email.role_from_header("Acme | Senior Backend Engineer | REMOTE"), "Senior Backend Engineer"
+        )
+
+
+class SendTest(unittest.TestCase):
+    def setUp(self):
+        self.config = load_config(ROOT / "config.example.yaml")
+        self.config.base_dir = Path(tempfile.mkdtemp())
+        (self.config.base_dir / "data").mkdir()
+        self.config.resume.path = "data/resume.pdf"
+        self.config.resume_path.write_bytes(b"%PDF-1.4 test")
+        self.config.application.dry_run = False
+        self.config.ats.gmail_app_password = "abcd efgh ijkl mnop"
+        add_manual(
+            self.config.base_dir,
+            key="hn:42",
+            url="https://news.ycombinator.com/item?id=42",
+            title="Acme | Backend Engineer | REMOTE",
+            company="Acme",
+            reason="HN post, no ATS link",
+            source="hn",
+            note="Email: jobs@acme.io",
+        )
+        self.sent = []
+        for target, name, value in (
+            (hn_email, "_post_text", lambda _id: "We need Python and Kafka. Email jobs@acme.io"),
+            (hn_email, "_send", lambda _c, pw, msg: self.sent.append((pw, msg))),
+            (llm_answers, "generate_hn_email_llm", lambda *a, **k: "Hi,\n\nI'd like to apply for Backend Engineer."),
+        ):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_sends_once_with_resume_and_signature(self):
+        self.assertEqual(hn_email.send_hn_emails(self.config), 1)
+        password, msg = self.sent[0]
+        self.assertEqual(password, "abcdefghijklmnop")
+        self.assertEqual(msg["To"], "jobs@acme.io")
+        self.assertIn("Backend Engineer", msg["Subject"])
+        body = msg.get_body(("plain",)).get_content()
+        self.assertIn("I'd like to apply", body)
+        self.assertIn(self.config.user.email, body)
+        self.assertEqual([a.get_filename() for a in msg.iter_attachments()], ["resume.pdf"])
+        self.assertNotIn("hn:42", load_manual(self.config.base_dir))
+        # A second run finds nothing left to send.
+        self.assertEqual(hn_email.send_hn_emails(self.config), 0)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_nothing_sent_without_password(self):
+        self.config.ats.gmail_app_password = ""
+        with patch.dict("os.environ", {"GMAIL_APP_PASSWORD": ""}):
+            self.assertEqual(hn_email.send_hn_emails(self.config), 0)
+        self.assertEqual(self.sent, [])
+        self.assertIn("hn:42", load_manual(self.config.base_dir))
+
+    def test_dry_run_sends_nothing(self):
+        self.config.application.dry_run = True
+        self.assertEqual(hn_email.send_hn_emails(self.config), 0)
+        self.assertEqual(self.sent, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

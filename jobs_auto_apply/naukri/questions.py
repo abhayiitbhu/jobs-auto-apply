@@ -912,7 +912,15 @@ _DISCOVER_JS = (
   const scope = chatbotScope();
   if (!scope) return null;
 
-  const botMsgs = [...scope.querySelectorAll('.botItem .botMsg, .botMsg')];
+  // Only the current turn: once answered, an older question must never be read again,
+  // even when the new one has no "?" or keyword.
+  const users = scope.querySelectorAll('.userItem');
+  const lastUser = users.length ? users[users.length - 1] : null;
+  const botMsgs = [...scope.querySelectorAll('.botItem .botMsg, .botMsg')].filter(
+    (m) =>
+      (m.innerText || '').trim() &&
+      (!lastUser || lastUser.compareDocumentPosition(m) & Node.DOCUMENT_POSITION_FOLLOWING)
+  );
   let question = '';
   for (let i = botMsgs.length - 1; i >= 0; i--) {
     const text = (botMsgs[i].innerText || '').replace(/\\s+/g, ' ').trim();
@@ -2853,11 +2861,20 @@ def _is_naukri_chatbot_question(label: str) -> bool:
     return bool(text) and 3 <= len(text) <= 100 and not _SKIP_CHIP.search(text)
 
 
+_BOT_TYPING_DONE_JS = """() => !document.querySelector(
+  '.chatbot_Drawer .botItem.loader, ._chatBotContainer .botItem.loader, #desktopChatBotContainer .botItem.loader'
+)"""
+_CHATBOT_GREETING = re.compile(r"^(hi|hello|dear)\b|thank you for|thanks for|kindly answer all", re.I)
+
+
 async def discover_naukri_chatbot_questions(
     page: Page,
     *,
     config: AppConfig | None = None,
 ) -> list[dict[str, Any]]:
+    with contextlib.suppress(PlaywrightTimeout):
+        # The next question arrives behind a typing indicator.
+        await page.wait_for_function(_BOT_TYPING_DONE_JS, timeout=10000)
     raw = await page.evaluate(_DISCOVER_JS)
     if not raw:
         return []
@@ -2881,7 +2898,12 @@ async def discover_naukri_chatbot_questions(
         # option-picker) instead of getting stuck.
         choice_opts, checkbox_opts, _ = _split_discovered_options(raw)
         meaningful = _filter_meaningful_options(choice_opts + checkbox_opts)
-        if not meaningful:
+        # "Relevant years of hands-on experience in X, Y and Z ..." is long and has no
+        # "?", but with a text box waiting under it, it is the question.
+        typed_prompt = (
+            bool(raw.get("hasVisibleInput")) and len(question) <= 300 and not _CHATBOT_GREETING.search(question)
+        )
+        if not meaningful and not typed_prompt:
             logger.debug("Skipping non-question chatbot text: %s", question[:80])
             return []
         logger.info(

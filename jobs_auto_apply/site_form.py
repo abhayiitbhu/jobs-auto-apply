@@ -4,6 +4,7 @@ import logging
 import re
 from pathlib import Path
 
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Locator, Page
 
 from .config import AppConfig, UserConfig
@@ -76,7 +77,26 @@ async def has_resume_or_message_field(page: Page) -> bool:
 
 
 async def _upload_resume(page: Page, resume_path: Path) -> bool:
-    return await upload_resume(page, resume_path)
+    if await upload_resume(page, resume_path):
+        return True
+    # A plain form shows the file name only inside the native control, where text search cannot see it.
+    return await page.locator('input[type="file"]').evaluate_all(
+        "(els, name) => els.some(e => [...e.files].some(f => f.name === name))", resume_path.name
+    )
+
+
+async def _fill_full_name_and_country(page: Page, name: str, country: str) -> None:
+    """For forms with one name box and a country-of-residence list."""
+    field = page.get_by_label(re.compile(r"^\s*(your\s+)?(full\s+)?name\b", re.I)).or_(
+        page.locator('input[name*="full_name" i], input[name*="[name]" i]')
+    )
+    await _fill_first_text_field(field, name)
+    select = page.locator('select[name*="country" i]')
+    if country and await select.count() > 0:
+        try:
+            await select.first.select_option(label=country, timeout=3000)
+        except PlaywrightError:
+            logger.debug("Country %r not offered by the form", country)
 
 
 async def _fill_cover_letter(page: Page, note: str) -> None:
@@ -149,6 +169,7 @@ async def apply_on_site_form(
             return None
 
     await _fill_standard_fields(page, config.user)
+    await _fill_full_name_and_country(page, config.user.name, config.address.country)
     resume_ok = await _upload_resume(page, config.resume_path)
     await _fill_cover_letter(page, note)
 

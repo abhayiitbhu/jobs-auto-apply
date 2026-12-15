@@ -27,6 +27,11 @@ def _slug(text: str) -> str:
 
 # First match wins — maps skill phrases (and full questions) to a shared group id.
 _CANONICAL_SKILL_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Narrow skills first: they must not share (and overwrite) the broad skill's answer.
+    (re.compile(r"fine[\s-]?tun"), "llm_fine_tuning"),
+    (re.compile(r"observability"), "observability"),
+    (re.compile(r"\biot\b"), "iot"),
+    (re.compile(r"langgraph"), "langgraph"),
     (re.compile(r"langchain"), "langchain"),
     (re.compile(r"\bnlp\b|natural language processing"), "nlp"),
     (re.compile(r"computer vision|opencv|image recognition"), "computer_vision"),
@@ -349,14 +354,28 @@ GROUP_DEFS: tuple[QuestionGroupDef, ...] = (
 
 
 def classify_question(label: str) -> str:
-    norm = _norm(label)
+    # "(in Years)" states the unit; read as part of the skill it grouped every such question.
+    norm = _norm(re.sub(r"\(\s*in\s+(?:years|yrs)\s*\)", "", label, flags=re.I))
     if not norm:
+        return f"unique:{question_key(label)}"
+
+    # Non-compete / employment-agreement questions mention "current employer" but are
+    # yes/no. Grouped as current_employer, a "No" overwrote the employer name.
+    if re.search(r"employer", norm) and re.search(r"agreement|restriction|non[\s-]?compete|non[\s-]?solicit", norm):
         return f"unique:{question_key(label)}"
 
     for group in GROUP_DEFS:
         for pattern in group.patterns:
             if pattern.search(norm):
                 return group.group_id
+
+    # "Do you have 8+ years of Java ...?" is yes/no against one job's bar. Grouped as
+    # skill:java, a "No" became 0 years of Java for every later question.
+    if re.search(
+        r"\bdo (?:you|u) have (?:at least |over |more than |a minimum of |minimum )?\d+(?:\.\d+)?\s*\+?\s*(?:years?|yrs)\b",
+        norm,
+    ):
+        return f"unique:{question_key(label)}"
 
     # "Product-based vs service-based company/org" asks about the *type* of employer,
     # not a skill. Without this guard the generic "how many years of experience in X"
@@ -388,6 +407,10 @@ def classify_question(label: str) -> str:
         if phrase:
             canonical = _canonical_skill_id(phrase, full_norm=norm)
             return f"skill:{canonical}"
+
+    # A LangGraph years question also says "AI", but the generic AI years are higher.
+    if re.search(r"\blanggraph\b", norm) and re.search(r"\byears?\b", norm):
+        return "skill:langgraph"
 
     if re.search(r"\bai domains?\b", norm):
         return "skill:ai_ml_domains"

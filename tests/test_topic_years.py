@@ -1,16 +1,12 @@
 """Experience years come from the skill_years entries the question names."""
 
-import asyncio
 import json
-import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import jobs_auto_apply.answers  # noqa: F401  (avoids a circular import)
 from jobs_auto_apply.answers import guard
-from jobs_auto_apply.config import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 DOSSIER = "Paytm: OCR for Aadhaar and PAN extraction (PyTorch, TensorFlow)\nWECP: full-stack with Node.js, Angular"

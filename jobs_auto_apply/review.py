@@ -13,7 +13,7 @@ from playwright.async_api import BrowserContext, Page
 from .cover_letter import build_cover_letter
 from .jd import is_noisy_jd
 from .page_load import goto_settled
-from .salary import job_eligibility
+from .salary import floors_from_config, job_eligibility
 from .utils import JobListing
 from .utils import job_key as make_job_key
 from .wellfound.company import (
@@ -111,7 +111,9 @@ async def enrich_job_for_review(page: Page, config, job: JobListing, *, with_cov
     if job.source == "wellfound":
         from .wellfound.modal import extract_wellfound_job_page
 
-        info = await extract_wellfound_job_page(page, min_inr_lpa=min_lpa)
+        info = await extract_wellfound_job_page(
+            page, min_inr_lpa=min_lpa, floors=floors_from_config(config), meta=job.meta
+        )
         jd = info.jd
         modal_text = info.modal_text
         if info.salary_display:
@@ -134,6 +136,7 @@ async def enrich_job_for_review(page: Page, config, job: JobListing, *, with_cov
             meta=job.meta,
             modal=modal_text,
             min_inr_lpa=min_lpa,
+            floors=floors_from_config(config),
         )
     )
     cover = ""

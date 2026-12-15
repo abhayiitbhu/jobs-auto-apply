@@ -119,10 +119,10 @@ _SPECS = (
     SiteSpec(
         key="weekday",
         label="Weekday",
-        origin="https://www.weekday.works",
-        login_url="https://www.weekday.works/login",
+        origin="https://jobs.weekday.works",
+        login_url="https://jobs.weekday.works/",
         search_urls=(),  # personalised feed differs per account - set search_urls in config
-        job_href_pattern=r"/(?:jobs?|job-details)/[^/?#]+",
+        job_href_pattern=r"^/[a-z0-9][^/?#]*-[^/?#]+$",  # job pages are root slugs: /<company>-<role>
         cookie_domain=".weekday.works",
     ),
     SiteSpec(
@@ -135,6 +135,13 @@ _SPECS = (
         ),
         job_href_pattern=r"/jobs/\d+",
         cookie_domain=".workatastartup.com",
+    ),
+    SiteSpec(
+        key="ats",
+        label="Company ATS (Greenhouse/Lever/Ashby)",
+        origin="https://job-boards.greenhouse.io",
+        login_required=False,
+        notes="Boards found via HN Who is hiring, Himalayas and RemoteOK; see the `ats:` config section.",
     ),
     SiteSpec(
         key="tokyodev",

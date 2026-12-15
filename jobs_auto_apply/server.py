@@ -29,6 +29,7 @@ import contextlib
 import fcntl
 import logging
 import os
+import threading
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -238,10 +239,22 @@ async def _scheduler_loop(state: SchedulerState, start_delay: float = 0) -> None
         await _run_one_cycle(state)
 
 
-def create_app_from_env() -> FastAPI:
-    import os
-    from pathlib import Path
+# How long Ctrl+C may spend closing browsers before the process is ended anyway.
+SHUTDOWN_DEADLINE_SECONDS = 10
 
+
+def _exit_after(seconds: float) -> None:
+    """End the process if it is still alive after ``seconds``.
+
+    Worker threads (the ATS board reads) cannot be cancelled, and Python waits
+    for them before exiting, which leaves Ctrl+C looking dead for minutes.
+    """
+    timer = threading.Timer(seconds, os._exit, args=(0,))
+    timer.daemon = True
+    timer.start()
+
+
+def create_app_from_env() -> FastAPI:
     config_path = Path(os.environ["JAA_CONFIG_PATH"])
     platform = os.environ["JAA_PLATFORM"]
     interval_minutes = int(os.environ["JAA_INTERVAL_MINUTES"])
@@ -253,6 +266,7 @@ def create_app_from_env() -> FastAPI:
         interval_minutes=interval_minutes,
         verbose=verbose,
         run_on_start=run_on_start,
+        exit_deadline=SHUTDOWN_DEADLINE_SECONDS,
     )
 
 
@@ -278,6 +292,7 @@ def create_app(
     interval_minutes: int = 30,
     verbose: bool = False,
     run_on_start: bool = True,
+    exit_deadline: float | None = None,
 ) -> FastAPI:
     states: list[SchedulerState] = []
     extra_tasks: list[asyncio.Task] = []
@@ -339,6 +354,9 @@ def create_app(
         try:
             yield
         finally:
+            if exit_deadline is not None:
+                logger.info("Stopping — forced exit in %ss if work is still running.", exit_deadline)
+                _exit_after(exit_deadline)
             set_server_listener_channel(None)
             stop_event.set()
             tasks = [t for s in states for t in (s.loop_task, s.one_off_run_task) if t] + extra_tasks

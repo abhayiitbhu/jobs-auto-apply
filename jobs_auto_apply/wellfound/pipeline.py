@@ -7,6 +7,7 @@ from collections import Counter
 from playwright.async_api import BrowserContext, Page
 
 from ..browser import new_worker_tab
+from ..company_budget import release, try_claim
 from ..config import AppConfig
 from ..jd_match import jd_skip_reason
 from ..job_selection import best_new_per_company, load_applied_companies
@@ -14,7 +15,8 @@ from ..limits import apply_cap, scrape_limit
 from ..pacing import DailyCapReached, pace_before_apply, record_applied
 from ..review import enrich_job_for_review
 from ..role_filter import filter_skipped_roles, role_filter_kwargs
-from ..salary import is_job_salary_eligible, parse_salary_ranges
+from ..salary import floors_from_config, is_job_salary_eligible, parse_salary_ranges
+from ..skip_ledger import known_skips, remember
 from ..technical_failures import clear_technical_failure, record_technical_failure
 from ..utils import JobListing, company_key, filter_skipped_companies, job_key
 from .apply import process_wellfound_job
@@ -27,6 +29,18 @@ from .guard import (
 from .search import iter_job_listings
 
 logger = logging.getLogger("job_apply")
+
+
+async def _within_budget(config: AppConfig, job: JobListing, run) -> bool | None:
+    """``run()`` while holding a slot of the company's budget; None when it has none left."""
+    claim, reason = try_claim(config, source=job.source, company=job.company, title=job.title)
+    if claim is None:
+        logger.info("Skipping %s @ %s — company budget: %s", job.title, job.company, reason)
+        return None
+    try:
+        return await run()
+    finally:
+        release(claim)
 
 
 class CompanyGate:
@@ -74,8 +88,11 @@ class ApplyBudget:
             self.applied += 1
 
 
-def _quick_skip(job: JobListing, config: AppConfig, applied_ids: set[str]) -> bool:
-    if job_key(job.source, job.job_id) in applied_ids:
+def _quick_skip(
+    job: JobListing, config: AppConfig, applied_ids: set[str], rejected: set[str] | frozenset[str] = frozenset()
+) -> bool:
+    key = job_key(job.source, job.job_id)
+    if key in applied_ids or (key in rejected and not job.meta.get("approved")):
         return True
     if not filter_skipped_companies([job], config.profile.skip_companies):
         return True
@@ -95,6 +112,7 @@ def _quick_skip(job: JobListing, config: AppConfig, applied_ids: set[str]) -> bo
             meta=job.meta,
             modal=card_text,
             min_inr_lpa=config.application.min_inr_salary_lpa,
+            floors=floors_from_config(config),
         ):
             logger.info(
                 "Skipping feed salary-ineligible: %s — %s",
@@ -124,8 +142,12 @@ async def _best_per_company(context: BrowserContext, config: AppConfig, jobs: li
             finally:
                 await tab.close()
         if job.meta.get("eligible_to_apply") is False:
+            remember(config, job, job.meta.get("block_reason") or "ineligible")
             return False
-        return not await asyncio.to_thread(jd_skip_reason, config, job.title, job.description)
+        reason = await asyncio.to_thread(jd_skip_reason, config, job.title, job.description, meta=job.meta)
+        if reason:
+            remember(config, job, reason)
+        return not reason
 
     keep = await asyncio.gather(*[usable(job) for job in jobs])
     return best_new_per_company(config, [job for job, ok in zip(jobs, keep, strict=True) if ok])
@@ -156,7 +178,7 @@ async def run_wellfound_pipeline(
             return 0
 
     queue: asyncio.Queue[JobListing | None] = asyncio.Queue(maxsize=workers_n * 3)
-    company_gate = CompanyGate(config, load_applied_companies(config.applied_jobs_path))
+    company_gate = CompanyGate(config, load_applied_companies(config.applied_jobs_path, source="wellfound"))
     budget = ApplyBudget(cap)
     max_attempts = 1 + max(0, config.application.apply_retries)
     stats = {"queued": 0, "skipped_quick": 0, "applied": 0, "failed": 0, "skipped": 0}
@@ -166,6 +188,7 @@ async def run_wellfound_pipeline(
 
     async def producer() -> None:
         found: list[JobListing] = []
+        rejected = known_skips(config)
         try:
             async for job in iter_job_listings(page, limit):
                 if blocked.is_set() or capped.is_set():
@@ -180,7 +203,7 @@ async def run_wellfound_pipeline(
                     break
                 if not await budget.can_apply():
                     break
-                if _quick_skip(job, config, applied_ids):
+                if _quick_skip(job, config, applied_ids, rejected):
                     async with stats_lock:
                         stats["skipped_quick"] += 1
                     continue
@@ -210,75 +233,86 @@ async def run_wellfound_pipeline(
                     continue
 
                 label = f"[w{worker_id}]"
-                result: bool | None = False
-                success = False
-                for attempt in range(1, max_attempts + 1):
-                    try:
-                        await pace_before_apply(config, "wellfound")
-                    except DailyCapReached as exc:
-                        capped.set()
-                        company_gate.release(job.company)
-                        logger.warning("%s %s — stopping applies.", label, exc)
-                        result = None
-                        break
-                    try:
-                        if await is_access_restricted(tab):
+                success = attempted = False
+
+                async def attempts() -> bool | None:
+                    nonlocal success, attempted
+                    attempted = True
+                    result: bool | None = False
+                    for attempt in range(1, max_attempts + 1):
+                        try:
+                            await pace_before_apply(config, "wellfound")
+                        except DailyCapReached as exc:
+                            capped.set()
+                            company_gate.release(job.company)
+                            logger.warning("%s %s — stopping applies.", label, exc)
+                            result = None
+                            break
+                        try:
+                            if await is_access_restricted(tab):
+                                blocked.set()
+                                raise WellfoundAccessRestrictedError("session blocked")
+                            result = await process_wellfound_job(
+                                tab,
+                                context,
+                                job,
+                                config,
+                                company_gate=company_gate,
+                                label=label,
+                            )
+                        except WellfoundAccessRestrictedError:
                             blocked.set()
-                            raise WellfoundAccessRestrictedError("session blocked")
-                        result = await process_wellfound_job(
-                            tab,
-                            context,
-                            job,
-                            config,
-                            company_gate=company_gate,
-                            label=label,
-                        )
-                    except WellfoundAccessRestrictedError:
-                        blocked.set()
-                        logger.error("%s Wellfound access restricted — stopping workers.", label)
-                        break
-                    except WellfoundApplicationLimitReached:
-                        blocked.set()
-                        logger.warning(
-                            "%s Wellfound application limit reached — stopping workers.",
-                            label,
-                        )
-                        break
-                    except Exception:
+                            logger.error("%s Wellfound access restricted — stopping workers.", label)
+                            break
+                        except WellfoundApplicationLimitReached:
+                            blocked.set()
+                            logger.warning(
+                                "%s Wellfound application limit reached — stopping workers.",
+                                label,
+                            )
+                            break
+                        except Exception:
+                            if attempt < max_attempts:
+                                logger.warning(
+                                    "%s Error on %s (attempt %d/%d), retrying…",
+                                    label,
+                                    job.url,
+                                    attempt,
+                                    max_attempts,
+                                )
+                                await tab.wait_for_timeout(3000)
+                                continue
+                            logger.exception("%s Failed %s after %d attempts", label, job.url, max_attempts)
+                            result = False
+
+                        if result is True:
+                            success = True
+                            record_applied(config, "wellfound")
+                            await budget.record_success()
+                            async with stats_lock:
+                                stats["applied"] += 1
+                            break
+                        if result is None:
+                            async with stats_lock:
+                                stats["skipped"] += 1
+                            break
                         if attempt < max_attempts:
                             logger.warning(
-                                "%s Error on %s (attempt %d/%d), retrying…",
+                                "%s Apply failed %s @ %s (attempt %d/%d), retrying…",
                                 label,
-                                job.url,
+                                job.title,
+                                job.company or "?",
                                 attempt,
                                 max_attempts,
                             )
                             await tab.wait_for_timeout(3000)
-                            continue
-                        logger.exception("%s Failed %s after %d attempts", label, job.url, max_attempts)
-                        result = False
+                    return result
 
-                    if result is True:
-                        success = True
-                        record_applied(config, "wellfound")
-                        await budget.record_success()
-                        async with stats_lock:
-                            stats["applied"] += 1
-                        break
-                    if result is None:
-                        async with stats_lock:
-                            stats["skipped"] += 1
-                        break
-                    if attempt < max_attempts:
-                        logger.warning(
-                            "%s Apply failed %s @ %s (attempt %d/%d), retrying…",
-                            label,
-                            job.title,
-                            job.company or "?",
-                            attempt,
-                            max_attempts,
-                        )
-                        await tab.wait_for_timeout(3000)
+                result = await _within_budget(config, job, attempts)
+                if not attempted:  # no budget left for this company
+                    async with stats_lock:
+                        stats["skipped"] += 1
+                    continue
 
                 if blocked.is_set():
                     break

@@ -16,6 +16,7 @@ from ..jd_match import jd_skip_reason
 from ..page_load import prepare_interactive_page
 from ..pending_questions import queue_unanswered
 from ..salary import salary_skip_reason
+from ..skip_ledger import remember
 from ..utils import (
     JobListing,
     defer_job_for_run,
@@ -32,7 +33,6 @@ from .questions import (
     chatbot_is_open,
     discover_naukri_chatbot_questions,
     fill_naukri_chatbot_question,
-    naukri_label_already_answered,
     naukri_questions_are_stale_echo,
     wait_for_chatbot,
 )
@@ -77,7 +77,7 @@ def _record_non_quick_apply(job: JobListing, config: AppConfig | None, branch: s
     record_abandoned_apply(
         config.applied_jobs_path,
         job_key(job.source, job.job_id),
-        {"source": "naukri", "title": job.title, "url": job.url},
+        {"source": "naukri", "title": job.title, "company": job.company, "url": job.url},
         reason=f"non-quick-apply ({branch})",
     )
 
@@ -340,7 +340,7 @@ def _log_already_applied(job: JobListing, *, reason: str = "", config: AppConfig
     save_applied_job(
         config.applied_jobs_path,
         key,
-        {"source": "naukri", "title": job.title, "url": job.url},
+        {"source": "naukri", "title": job.title, "company": job.company, "url": job.url},
         status="applied",
     )
     # A job we've already applied to should not linger as a technical failure.
@@ -866,7 +866,7 @@ async def _try_apply_on_page(page: Page, job: JobListing, config: AppConfig) -> 
     save_applied_job(
         config.applied_jobs_path,
         job_key("naukri", job.job_id),
-        {"source": "naukri", "title": job.title, "url": page.url},
+        {"source": "naukri", "title": job.title, "company": job.company, "url": page.url},
         status="applied",
     )
     logger.info("Applied on Naukri: %s", job.title)
@@ -913,10 +913,12 @@ async def apply_to_job(
     )
     if reason:
         logger.info("Skipping Naukri job: %s — %s", job.title, reason)
+        remember(config, job, reason)
         return None
     reason = salary_skip_reason(config, meta=job.meta, jd=jd_text)
     if reason:
         logger.info("Skipping Naukri job: %s — %s", job.title, reason)
+        remember(config, job, reason)
         return None
 
     # Early bail-out: if the JD copy explicitly names an external / non-quick

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 
 
@@ -17,10 +18,19 @@ class RunIssue:
 
 _issues: list[RunIssue] = []
 _run_attempted_keys: set[str] = set()
+_PROCESS_ID = uuid.uuid4().hex
+_cycles: dict[str, int] = {}
+
+
+def run_cycle_id(source: str) -> str:
+    """Names the current run of one platform: it changes each time that platform's run starts."""
+    return f"{_PROCESS_ID}:{_cycles.get(source, 0)}:{_cycles.get('', 0)}"
 
 
 def clear_run_issues(sources: list[str] | None = None) -> None:
     """Forget this run's issues and attempts; only for ``sources`` when given."""
+    for source in [""] if sources is None else sources:
+        _cycles[source] = _cycles.get(source, 0) + 1
     if sources is None:
         _issues.clear()
         _run_attempted_keys.clear()
