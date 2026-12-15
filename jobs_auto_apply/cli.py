@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 from pathlib import Path
+from urllib.parse import urlparse
 
 import click
 from rich.console import Console
@@ -1549,6 +1550,30 @@ def export_cookies_help(platform: str) -> None:
         "[bold]Recommended:[/bold] Chrome profile reuse (browser.use_chrome_profile: true)\n"
         "  Log into sites in Chrome → quit Chrome → python main.py review --platform all\n"
     )
+
+
+@main.command("import-chrome-cookies")
+@click.argument("platform", type=click.Choice(SITE_KEYS))
+@click.option(
+    "--config", "config_path", type=click.Path(exists=True, dir_okay=False, path_type=Path), default="config.yaml"
+)
+@click.option("--profile", default="", help="Chrome profile folder (default: browser.chrome_profile_name).")
+def import_chrome_cookies_cmd(platform: str, config_path: Path, profile: str) -> None:
+    """Copy a site's login cookies from Chrome into the app's saved session (macOS asks for Keychain access)."""
+    from .chrome_cookies import read_chrome_cookies, save_into_session
+    from .sites.registry import SITES
+
+    config = load_config(config_path)
+    if profile:
+        config.browser.chrome_profile_name = profile
+    spec = SITES[platform]
+    domain = (spec.cookie_domain or urlparse(spec.origin).netloc).lstrip(".")
+    profile_dir = resolve_chrome_profile_dir(config)
+    cookies = read_chrome_cookies(profile_dir, domain)
+    if not cookies:
+        raise click.ClickException(f"No {domain} cookies in Chrome profile {profile_dir.name}: sign in there first.")
+    save_into_session(config.auth_sessions_dir / f"{platform}.json", domain, cookies)
+    console.print(f"[green]Imported {len(cookies)} {domain} cookies from Chrome ({profile_dir.name}).[/green]")
 
 
 @main.command("answer-questions")
