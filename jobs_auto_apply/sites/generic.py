@@ -12,7 +12,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 from playwright.async_api import BrowserContext, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from .. import cutshort, japandev, yc
+from .. import cutshort, japandev, weekday, yc
 from ..apply_runner import run_apply_batch
 from ..ats import platform as ats_platform
 from ..config import AppConfig, SiteFiltersConfig
@@ -95,8 +95,22 @@ def make_verify_logged_in(spec: SiteSpec):
             _is_offsite(here, spec.origin) or any(w in urlparse(here).path.lower() for w in ("/login", "/signin"))
         ):
             return False
-        await page.goto(spec.apply_url or spec.origin, wait_until="domcontentloaded")
-        await page.wait_for_timeout(2500)
+        if spec.key == "weekday" and urlparse(here).netloc == urlparse(spec.origin).netloc:
+            # Sign-in is a popup on this same page: reloading would wipe what the user is typing.
+            if await page.get_by_text(
+                re.compile(r"continue with google|sign up with email|continue with phone", re.I)
+            ).first.is_visible():
+                return False
+        else:
+            await page.goto(spec.apply_url or spec.origin, wait_until="domcontentloaded")
+            await page.wait_for_timeout(2500)
+        if spec.key == "weekday":
+            # The SPA renders its header late: wait for the feed, then look for the header's Sign in button.
+            try:
+                await page.get_by_text("All openings").first.wait_for(timeout=15000)
+            except PlaywrightTimeout:
+                return False
+            return not await page.get_by_role("button", name=re.compile(r"sign\s*in", re.I)).first.is_visible()
         path = urlparse(page.url).path.lower()
         if (
             any(w in path for w in ("/login", "/signin", "/sign-in"))
@@ -121,6 +135,13 @@ def _job_id(url: str) -> str:
 
 
 def _parse_card(spec: SiteSpec, url: str, lines: list[str], label: str = "") -> tuple[str, str]:
+    if spec.key == "weekday":
+        # Card lines: "<n> hours ago", logo initials, title, company, description...
+        rest = [
+            x for x in lines if not re.search(r"\bago$|^just now$", x, re.I) and not re.fullmatch(r"[A-Z0-9]{1,3}", x)
+        ]
+        if len(rest) >= 2:
+            return rest[0][:160], rest[1][:120]
     label = " ".join(label.split())
     if len(label) > 2 and not _CTA_RE.match(label):
         # The link names the job; the card's first other line is the company.
@@ -294,7 +315,11 @@ async def apply_to_site_job(
                     return None
             # Read now: the Apply control may navigate this tab to the form.
             jd = await extract_job_description(page)
-            target = target or await resolve_apply_target(page, context, spec, job)
+            if spec.key == "weekday":
+                # Fast Apply opens an inline form on the job page; the page's other links are Day (WhatsApp) promos.
+                target = job.url
+            else:
+                target = target or await resolve_apply_target(page, context, spec, job)
         if _is_offsite(target, spec.origin):
             remember(config, job, "external apply link")
             logger.info("Skip external apply link (%s): %s @ %s", urlparse(target).netloc, job.title, job.company)
@@ -319,7 +344,10 @@ async def apply_to_site_job(
     if spec.key == "japandev" and data:
         return await japandev.apply(page, job, config, data, jd)
 
-    submitted = await apply_on_site_form(page, job=job, config=config, url=target, require_form=spec.require_form)
+    if spec.key == "weekday":
+        submitted = await weekday.apply(page, job, config)
+    else:
+        submitted = await apply_on_site_form(page, job=job, config=config, url=target, require_form=spec.require_form)
     if not submitted:
         return submitted
 

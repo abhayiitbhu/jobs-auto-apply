@@ -259,7 +259,9 @@ def _registrable(host: str) -> str:
 _popup_tasks: set[asyncio.Future] = set()
 
 
-async def _install_external_guard(context: BrowserContext, origin: str, *, minimized: bool = False) -> None:
+async def _install_external_guard(
+    context: BrowserContext, origin: str, *, minimized: bool = False, keep_popups: bool = False
+) -> None:
     """Abort top-level navigations (incl. popups / new tabs) to hosts outside the portal.
 
     Job portals redirect "Apply on company site" jobs to external ATS pages; those are never
@@ -303,7 +305,8 @@ async def _install_external_guard(context: BrowserContext, origin: str, *, minim
         _popup_tasks.add(task)
         task.add_done_callback(_popup_tasks.discard)
 
-    context.on("page", _on_page)
+    if not keep_popups:
+        context.on("page", _on_page)
 
 
 async def _save_session(context: BrowserContext, path: Path) -> None:
@@ -444,7 +447,8 @@ async def browser_session(
                 logger.warning("Cookie injection failed: %s", exc)
 
         minimized = config.browser.start_minimized and not config.browser.headless
-        await _install_external_guard(context, origin, minimized=minimized)
+        # Weekday signs in through a Google popup, so its popups must stay open.
+        await _install_external_guard(context, origin, minimized=minimized, keep_popups=platform == "weekday")
         if minimized:
             pages = context.pages
             await set_window_state(pages[0] if pages else await context.new_page(), "minimized")
