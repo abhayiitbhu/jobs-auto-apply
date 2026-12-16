@@ -33,6 +33,7 @@ from .guard import (
     resolve_post_submit,
 )
 from .modal import (
+    already_applied,
     choose_relocation,
     click_apply,
     close_apply_modal,
@@ -281,6 +282,16 @@ async def process_wellfound_job(
     if reason:
         remember(config, job, reason)
         logger.info("%sSkipping: %s — %s", prefix, job.title, reason)
+        return None
+
+    if await already_applied(page):
+        save_applied_job(
+            config.applied_jobs_path,
+            job_key("wellfound", job.job_id),
+            {"source": "wellfound", "title": job.title, "company": job.company, "url": job.url},
+        )
+        clear_technical_failure(config.base_dir, job_key("wellfound", job.job_id))
+        logger.info("%sAlready applied on Wellfound: %s @ %s — recorded", prefix, job.title, job.company)
         return None
 
     if company_gate is not None and not await company_gate.try_claim(job.company):

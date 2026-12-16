@@ -99,6 +99,19 @@ async def _fill_full_name_and_country(page: Page, name: str, country: str) -> No
             logger.debug("Country %r not offered by the form", country)
 
 
+async def _choose_relocation(page: Page) -> None:
+    """Tick "Yes" on a willing-to-relocate radio pair (e.g. TokyoDev's gate form rejects it blank)."""
+    radios = page.locator('input[type="radio"][name*="relocat" i]')
+    for i in range(await radios.count()):
+        radio = radios.nth(i)
+        if (await radio.get_attribute("value") or "").lower() in ("true", "yes", "1"):
+            try:
+                await radio.check(force=True, timeout=3000)
+            except PlaywrightError:
+                logger.debug("Could not tick the relocation radio")
+            return
+
+
 async def _fill_cover_letter(page: Page, note: str) -> None:
     note = strip_markdown_emphasis(note)
     for selector in (
@@ -170,6 +183,7 @@ async def apply_on_site_form(
 
     await _fill_standard_fields(page, config.user)
     await _fill_full_name_and_country(page, config.user.name, config.address.country)
+    await _choose_relocation(page)
     resume_ok = await _upload_resume(page, config.resume_path)
     await _fill_cover_letter(page, note)
 
@@ -185,6 +199,7 @@ async def apply_on_site_form(
             if await page.locator('input[type="file"]').count() == 0:
                 return True
         await _fill_standard_fields(page, config.user)
+        await _choose_relocation(page)
         resume_ok = await _upload_resume(page, config.resume_path) or resume_ok
         await _fill_cover_letter(page, note)
 

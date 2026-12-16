@@ -3955,6 +3955,16 @@ async def fill_naukri_chatbot_question(
                     # Checkbox-group panels need Save/Submit after ticking the city.
                     await _click_save_if_present(page)
                     return await _advanced()
+        other_option = next((o for o in answer_options if re.fullmatch(r"others?", o.strip(), re.I)), None)
+        if (
+            other_option
+            and len(answer_options) == 1
+            and (_is_location_value_question(label) or _looks_like_city_select_question(label))
+            and (await _click_chip(page, other_option) or await _click_option_playwright(page, other_option))
+        ):
+            # The listed cities exclude ours; "Others" is the only honest choice.
+            logger.info("Naukri chatbot: only 'Others' offered for %s — clicked it", label[:50])
+            return await _advanced()
         logger.warning(
             "Naukri chatbot: no matching option for %r (options: %s)",
             answer[:40],

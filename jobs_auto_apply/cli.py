@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
+import signal
+import threading
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -232,6 +235,49 @@ async def _run_platform_batch(config: AppConfig, targets: list[str]) -> int:
     return total
 
 
+_FORCE_EXIT_GRACE_SECONDS = 8.0
+
+
+def _run_interruptible(coro) -> None:
+    """``asyncio.run`` where Ctrl+C always ends the process.
+
+    First Ctrl+C cancels the main task so browsers close cleanly. If shutdown
+    stalls (blocking ``to_thread`` LLM calls, browser teardown) it force-exits
+    after a grace period; a second Ctrl+C exits immediately.
+    """
+
+    async def _main():
+        loop = asyncio.get_running_loop()
+        task = asyncio.current_task()
+        presses = 0
+
+        def _on_sigint() -> None:
+            nonlocal presses
+            presses += 1
+            if presses >= 2:
+                os._exit(130)
+            click.echo("Ctrl+C: closing... (press again to force quit)", err=True)
+            timer = threading.Timer(_FORCE_EXIT_GRACE_SECONDS, os._exit, args=(130,))
+            timer.daemon = True
+            timer.start()
+            task.cancel()
+
+        try:
+            loop.add_signal_handler(signal.SIGINT, _on_sigint)
+        except (NotImplementedError, RuntimeError):
+            pass
+        try:
+            return await coro
+        finally:
+            with contextlib.suppress(Exception):
+                loop.remove_signal_handler(signal.SIGINT)
+
+    try:
+        asyncio.run(_main())
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        os._exit(130)
+
+
 @main.command("run")
 @click.option(
     "--config", "config_path", type=click.Path(exists=True, dir_okay=False, path_type=Path), default="config.yaml"
@@ -240,7 +286,7 @@ async def _run_platform_batch(config: AppConfig, targets: list[str]) -> int:
 @click.option("--verbose", is_flag=True)
 def run_cmd(config_path: Path, platform: str, verbose: bool) -> None:
     """Search, filter, and apply automatically (or apply approved queue if require_review is true)."""
-    asyncio.run(_run(config_path, platform, verbose))
+    _run_interruptible(_run(config_path, platform, verbose))
 
 
 @main.command("serve")
@@ -727,7 +773,7 @@ async def _finish_pending_questions(
 @click.option("--verbose", is_flag=True)
 def review_cmd(config_path: Path, platform: str, no_prompt: bool, re_enrich: bool, verbose: bool) -> None:
     """Collect up to jobs_per_platform listings per platform, then review with you interactively."""
-    asyncio.run(_review(config_path, platform, no_prompt, re_enrich, verbose))
+    _run_interruptible(_review(config_path, platform, no_prompt, re_enrich, verbose))
 
 
 @main.command("apply-reviewed")
@@ -738,7 +784,7 @@ def review_cmd(config_path: Path, platform: str, no_prompt: bool, re_enrich: boo
 @click.option("--verbose", is_flag=True)
 def apply_reviewed_cmd(config_path: Path, platform: str, verbose: bool) -> None:
     """Submit applications only for jobs you approved in the review queue."""
-    asyncio.run(_apply_reviewed_cmd(config_path, platform, verbose))
+    _run_interruptible(_apply_reviewed_cmd(config_path, platform, verbose))
 
 
 @main.command("review-status")

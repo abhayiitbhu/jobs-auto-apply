@@ -101,6 +101,17 @@ class WellfoundApplyModal:
 _OTHER_JOBS_RE = re.compile(r"(?:More jobs at|View all jobs at|Similar Jobs)", re.I)
 
 
+async def already_applied(page: Page) -> bool:
+    """True when the job page shows the disabled "✓ Applied" button instead of Apply."""
+    try:
+        buttons = await page.locator("button").evaluate_all("els => els.map(e => [e.innerText.trim(), e.disabled])")
+    except PlaywrightError:
+        return False
+    return any(
+        disabled and re.fullmatch(r"✓?\s*Applied", text.replace("\xa0", " ").strip()) for text, disabled in buttons
+    )
+
+
 async def click_apply(page: Page) -> bool:
     await prepare_interactive_page(page, fast=False)
     for role in ("button", "link"):

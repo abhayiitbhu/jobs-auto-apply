@@ -262,6 +262,37 @@ class _FeedStopped(ApplyBatchStopped):
         self.applied = applied
 
 
+_LOADING_TEXT = "hold on, loading"
+_SERVER_ERROR_RE = re.compile(r"something went wrong|try again after a few minutes", re.I)
+_MODAL_LOAD_TIMEOUT_MS = 10_000
+
+
+async def _wait_modal_loaded(page: Page) -> None:
+    """Wait out the "Hold on, loading..." spinner; stop the run if Instahyre's API is erroring.
+
+    When the backend fails, the modal never fills and the page shows "Something went wrong.
+    Please try again after a few minutes." Without this check the chain just saw an empty modal
+    (no Apply button, no way to advance) and ended silently with 0 applies, cycle after cycle.
+    """
+    waited = 0
+    while waited <= _MODAL_LOAD_TIMEOUT_MS:
+        try:
+            body = await page.locator("body").inner_text(timeout=2000)
+        except Exception:
+            return
+        if _LOADING_TEXT not in body.lower():
+            return
+        await page.wait_for_timeout(500)
+        waited += 500
+    try:
+        body = await page.locator("body").inner_text(timeout=2000)
+    except Exception:
+        body = ""
+    if _SERVER_ERROR_RE.search(body):
+        raise ApplyBatchStopped("Instahyre API error ('Something went wrong'); job modal never loaded. Retry later.")
+    logger.warning("Instahyre job modal still loading after %ds", _MODAL_LOAD_TIMEOUT_MS // 1000)
+
+
 async def _apply_chain_from_view(
     page: Page,
     config: AppConfig,
@@ -283,6 +314,11 @@ async def _apply_chain_from_view(
     for _ in range(500):
         if cap is not None and already_applied + applied >= cap:
             break
+
+        try:
+            await _wait_modal_loaded(page)
+        except ApplyBatchStopped as exc:
+            raise _FeedStopped(exc, applied) from exc
 
         if not await _has_apply_button(page):
             if await _advance_to_next_job(page, config):
