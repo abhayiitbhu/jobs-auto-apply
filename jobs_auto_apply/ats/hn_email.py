@@ -77,15 +77,39 @@ def role_from_header(header: str) -> str:
 _SIDE_ROLE = re.compile(r"part[- ]?time|intern|student|junior|\bcontract", re.I)
 
 
+def _role_candidates(header: str) -> list[str]:
+    """Every role a header lists, in order. "Founding Staff / Principal Engineer" stays one role."""
+    from .discover import _ROLE_NOUN_RE
+
+    found: list[str] = []
+    for segment in header.split("|")[1:]:
+        for piece in re.split(r",|;|\s+or\s+|\s+and\s+", _plain(segment)):
+            parts = [p.strip() for p in piece.split("/")]
+            roles = parts if len(parts) > 1 and all(_ROLE_NOUN_RE.search(p) for p in parts) else [piece.strip()]
+            found.extend(r for r in roles if len(r) > 3 and not _SIDE_ROLE.search(r))
+    return found
+
+
+def _role_score(config: AppConfig, role: str) -> int:
+    """How well a role fits the profile: keep keywords weigh most, then target roles and required terms."""
+    low = role.lower()
+    profile = config.profile
+
+    def hits(terms: list[str]) -> int:
+        return sum(1 for t in terms if t and re.search(rf"\b{re.escape(t.lower())}\b", low))
+
+    score = 3 * hits(profile.keep_role_keywords) + hits(profile.require_role_keywords)
+    score += 4 * sum(1 for t in profile.target_roles if t and t.lower() in low)
+    return score
+
+
 def pick_role(config: AppConfig, header: str) -> str:
-    """The role to apply for when a post lists several: the first full-time one your role filter wants."""
+    """The role to apply for when a post lists several: the best fit among the full-time ones the filter wants."""
     from .discover import title_wanted
 
-    for segment in header.split("|")[1:]:
-        for role in re.split(r",|;|/|\s+or\s+|\s+and\s+", _plain(segment)):
-            role = role.strip()
-            if len(role) > 3 and not _SIDE_ROLE.search(role) and title_wanted(config, role):
-                return role[:120]
+    wanted = [r for r in _role_candidates(header) if title_wanted(config, r)]
+    if wanted:
+        return max(wanted, key=lambda r: _role_score(config, r))[:120]  # max keeps the first on a tie
     return role_from_header(header)
 
 

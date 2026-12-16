@@ -48,6 +48,20 @@ _LEAD_NOISE_RE = re.compile(
     r"|\bintern(ship)?\b|co-?founder",
     re.I,
 )
+_ROLE_NOUN_RE = re.compile(
+    r"\b(engineer|developer|architect|programmer|swe|sde|scientist|lead|head of engineering|cto)\b", re.I
+)
+_BODY_REMOTE_RE = re.compile(r"\bremote\b|\bwork from home\b|\bwfh\b|\banywhere\b|\bindia\b", re.I)
+_BODY_NOT_REMOTE_RE = re.compile(
+    r"\bno remote\b|\bnot remote\b|remote[^.\n]{0,25}\bnot (?:available|possible|offered|supported)"
+    r"|\b(?:on-?site|in[- ]office|in[- ]person)\s+only\b",
+    re.I,
+)
+_HEADER_NOT_REMOTE_RE = re.compile(r"\bon-?site\b|\bin[- ]person\b|\bhybrid\b|\bin[- ]office\b", re.I)
+_CLOSED_RE = re.compile(
+    r"\b(?:applications? (?:are )?closed|closed:|no longer (?:accepting|hiring)|position filled)\b", re.I
+)
+_BAD_ROLE_PIECE_RE = re.compile(r"http|currently|looking|hiring|we\b|you\b|\bour\b|^(?:hi|hello)\b", re.I)
 _lock = threading.Lock()
 
 
@@ -151,6 +165,35 @@ def hn_header(text: str) -> tuple[str, str]:
     return company[:80], first[:200]
 
 
+def body_role(config: AppConfig, text: str) -> str:
+    """First role named in a post body (a short line or | , ; / piece) that the role filter wants; "" if none."""
+    for line in text.split("\n")[:40]:
+        for piece in re.split(r"\||,|;|/|\s+-\s+|\s+and\s+|\s+or\s+", line):
+            piece = re.sub(r"\s*\([^)]*\)?", "", piece).strip(" .:*-\u2022")
+            if (
+                3 < len(piece) <= 70
+                and piece[:1].isupper()
+                and len(piece.split()) <= 7
+                and not _BAD_ROLE_PIECE_RE.search(piece)
+                and _ROLE_NOUN_RE.search(piece)
+                and title_wanted(config, piece)
+            ):
+                return piece
+    return ""
+
+
+def body_remote_ok(plain: str) -> bool:
+    """True when the post body offers remote work (or India) and is not limited to a region you are not in."""
+    from .hn_email import _ONLY_ELSEWHERE
+
+    head = plain[:1200]
+    if _CLOSED_RE.search(plain[:400]):
+        return False
+    if not _BODY_REMOTE_RE.search(head) or _BODY_NOT_REMOTE_RE.search(head):
+        return False
+    return not (_LEAD_NOISE_RE.search(head) or _ONLY_ELSEWHERE.search(head))
+
+
 def from_hn(config: AppConfig) -> tuple[list[tuple[AtsRef, str]], int]:
     """ATS boards linked from the latest thread, and how many posts went to the apply-by-hand list."""
     thread = _hn_thread_id()
@@ -169,9 +212,19 @@ def from_hn(config: AppConfig) -> tuple[list[tuple[AtsRef, str]], int]:
         if found:
             refs.extend((AtsRef(ref.kind, ref.slug), company) for ref in found)
             continue
-        if not _REMOTE_RE.search(header) or _LEAD_NOISE_RE.search(header) or not title_wanted(config, header):
-            continue
         plain = html_to_text(text)
+        if _LEAD_NOISE_RE.search(header):
+            continue
+        if not _REMOTE_RE.search(header) and (_HEADER_NOT_REMOTE_RE.search(header) or not body_remote_ok(plain)):
+            continue
+        rest = header.split("|", 1)[-1]
+        if not (title_wanted(config, header) and _ROLE_NOUN_RE.search(rest)):
+            # Header names no wanted role: look through the whole post.
+            role = body_role(config, plain)
+            if role:
+                header = f"{header} | {role}"[:260]
+            elif not title_wanted(config, header):
+                continue
         emails = sorted(set(_EMAIL_RE.findall(plain)))
         added = add_manual(
             config.base_dir,

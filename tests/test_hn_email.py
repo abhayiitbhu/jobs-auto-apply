@@ -100,3 +100,25 @@ class SendTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_body_remote_ok_and_role():
+    from jobs_auto_apply.ats.discover import body_remote_ok
+
+    assert body_remote_ok("We hire anywhere. Fully remote team.")
+    assert body_remote_ok("Open to candidates in India.")
+    assert not body_remote_ok("Remote is not available, onsite only.")
+    assert not body_remote_ok("Remote, US only.")
+    assert not body_remote_ok("CLOSED: we are no longer accepting applications. Remote.")
+
+
+def test_best_fit_role_is_picked_from_several():
+    config = load_config(ROOT / "config.example.yaml")
+    config.profile.keep_role_keywords = ["backend", "ai engineer"]
+    config.profile.target_roles = []
+    with patch("jobs_auto_apply.ats.discover.title_wanted", return_value=True):
+        header = "Acme | Frontend Engineer, Senior Backend Engineer, Designer Engineer | REMOTE"
+        assert hn_email.pick_role(config, header) == "Senior Backend Engineer"
+        assert hn_email.pick_role(config, "Proofline | Founding Staff / Principal Engineer | REMOTE") == (
+            "Founding Staff / Principal Engineer"
+        )
