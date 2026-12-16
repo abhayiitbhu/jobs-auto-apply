@@ -90,7 +90,14 @@ def test_no_full_marks_after_four_matches():
     assert skill_score("Salesforce", SKILLS, WEIGHTS) == 0
 
 
-GOOD = {"id": 1, "missing_must_haves": [], "years_required": 5, "location_ok": True, "reason": "fits"}
+GOOD = {
+    "id": 1,
+    "missing_must_haves": [],
+    "years_required": 5,
+    "location_ok": True,
+    "match": "strong",
+    "reason": "fits",
+}
 
 
 def _job(title="GenAI Engineer"):
@@ -129,6 +136,8 @@ def _ask(*rows):
         ({"years_required": 8}, "8+ years"),
         ({"years_required": None}, None),
         ({"location_ok": False}, "location"),
+        ({"match": "partial"}, "only a partial match"),
+        ({"match": "weak"}, "only a weak match"),
     ],
 )
 def test_verdict_decides(tmp_path, change, expected):
@@ -158,6 +167,7 @@ def test_one_call_for_all_jobs_and_verdicts_matched_by_id(tmp_path):
         "[broken",
         '[{"id": 1, "missing_must_haves": []}]',
         json.dumps([{**GOOD, "id": 9}]),
+        json.dumps([{k: v for k, v in GOOD.items() if k != "match"}]),
         json.dumps([GOOD, {**GOOD, "location_ok": False}]),
     ],
 )
@@ -234,3 +244,51 @@ def test_choose_jobs_applies_to_nothing_when_claude_is_down(tmp_path):
         raise FitCheckUnavailable("down")
 
     assert _choose(tmp_path, [_job("A")], down) == ([], [])
+
+
+JD_WITH_SECTIONS = """Acme builds the future of payments for millions of merchants worldwide. Founded in 2015, we are
+backed by top investors and love our culture of ownership, craft and kindness in everything we ship.
+
+What you'll do:
+- Build Python services and LLM pipelines that serve millions of requests a day
+- Own the design, rollout and on-call of the retrieval and ranking backend end to end
+- Work with product to turn vague asks into small, shipped, measured changes every week
+
+Requirements:
+- 4+ years building backend systems in Python or Go, with Postgres and Kafka in production
+- Hands-on experience shipping LLM features: prompting, evals, retrieval, guardrails
+- Remote from anywhere in APAC; we sponsor visas for those who want to relocate
+
+Benefits:
+- Unlimited PTO, a home office budget, free lunches and gym membership
+
+About Acme
+We are a team of 200 people across 12 countries.
+
+Equal Opportunity Employer
+Acme does not discriminate on any basis protected by law.
+"""
+
+
+def test_claude_gets_duties_and_requirements_only():
+    from jobs_auto_apply.fit_check import requirements_text
+
+    text = requirements_text(JD_WITH_SECTIONS)
+    assert "Python services and LLM pipelines" in text and "4+ years" in text
+    assert "Remote from anywhere in APAC" in text
+    for dropped in ("investors", "Unlimited PTO", "200 people", "discriminate"):
+        assert dropped not in text
+
+
+def test_jd_without_headings_is_sent_whole():
+    from jobs_auto_apply.fit_check import requirements_text
+
+    post = "Acme | Backend Engineer | REMOTE\nWe need Python and Kafka. Unlimited PTO. Email jobs@acme.io"
+    assert requirements_text(post) == post
+
+
+def test_posting_prompt_is_trimmed(tmp_path):
+    sent = []
+    job = JobListing(job_id="x", title="Backend", company="Acme", url="u", source="ats", description=JD_WITH_SECTIONS)
+    check_fit(_config(tmp_path), [job], ask=lambda system, prompt: sent.append(prompt) or "[]")
+    assert "Unlimited PTO" not in sent[0] and "4+ years" in sent[0]

@@ -76,6 +76,18 @@ def add_manual(
     return True
 
 
+def hold_manual(base_dir: Path, key: str, reason: str) -> None:
+    """Leave an item for the user: record why, and stop automatic attempts on it."""
+    with _lock:
+        items = load_manual(base_dir)
+        if key not in items:
+            return
+        items[key].update(reason=reason, hold=True)
+        path = manual_path(base_dir)
+        path.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
+        _write_markdown(path.with_suffix(".md"), items)
+
+
 def remove_manual(base_dir: Path, key: str) -> bool:
     """Drop one item once it is done; True if it was there."""
     with _lock:

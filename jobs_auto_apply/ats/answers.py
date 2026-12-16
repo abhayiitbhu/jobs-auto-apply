@@ -86,7 +86,10 @@ _SPONSOR_RE = re.compile(r"sponsor", re.I)
 # "... in your country of residence", "... in the country you are residing in / currently live in".
 _RESIDENCE_RE = re.compile(
     r"country of (your )?(current )?residence"
-    r"|country (that |where |in which )?(you |you're )(are )?(currently )?(resid|liv|based)",
+    r"|country (that |where |in which )?(you |you're )(are )?(currently )?(resid|liv|based)"
+    r"|\byour (current )?country\b(?! of your)"
+    r"|\b(?:resid|liv|based)\w*\b[^.?]{0,40}\byour (current )?location\b"
+    r"|\byour (current )?(country|location) of (residence|living)\b",
     re.I,
 )
 # "authorized to work ... without sponsorship" asks about authorization, not about needing a visa.
@@ -100,14 +103,16 @@ _TOTAL_YEARS_RE = re.compile(
     r"|years of experience as an? (software |backend |back-end |full[- ]?stack )?(engineer|developer)",
     re.I,
 )
-# Questions that ask whether a person or a program is applying. They are there to catch
-# automation, so they are never answered by it: the job goes to the apply-by-hand list.
+# Questions that ask whether a person or a program is applying. The answer is always the true
+# one (a program is); a shape we can't answer that way goes to the apply-by-hand list.
 _BOT_LABEL_RE = re.compile(
     r"\bare you (a |an )?(human|person|robot|bot|llm|ai\b|language model)"
     r"|if you are (a |an )?(human|not human|bot|robot|llm|ai\b)|\bnot (a )?human\b",
     re.I,
 )
 _BOT_OPTION_RE = re.compile(r"\b(i am|i'm) (a |an )?(human|person|robot|bot|ai agent|llm)", re.I)
+_BOT_SELF_RE = re.compile(r"^\W*((i am|i'm) (a |an )?)?(bot|robot|ai|ai agent|llm|not (a )?human)\b", re.I)
+_HUMAN_SELF_RE = re.compile(r"^\W*((i am|i'm) (a |an )?)?(human|person|not (a )?(bot|robot|ai|llm))\b", re.I)
 _HEARD_RE = re.compile(r"how did you (hear|find|learn|come across)|where did you (hear|find|see)|referral source", re.I)
 _HEARD_PREFERENCES = ("job board", "hacker news", "online", "website", "internet", "other")
 
@@ -130,7 +135,20 @@ _COUNTRIES: dict[str, tuple[str, ...]] = {
     "canada": ("canada",),
     "australia": ("australia",),
     "new zealand": ("new zealand",),
-    "india": ("india",),
+    "india": (
+        "india",
+        "bengaluru",
+        "bangalore",
+        "mumbai",
+        "delhi",
+        "gurgaon",
+        "gurugram",
+        "noida",
+        "hyderabad",
+        "pune",
+        "chennai",
+        "kolkata",
+    ),
     "germany": ("germany",),
     "france": ("france",),
     "netherlands": ("netherlands", "holland"),
@@ -176,8 +194,9 @@ def _countries_in(text: str, *, after_preposition: bool = False) -> set[str]:
 def work_auth_answer(label: str, job_location: str, authorized: list[str]) -> str | None:
     """Truthful Yes/No to "authorized to work in ..." and "need sponsorship ..." questions.
 
-    The country is the one the question names, else the job's location. None when it is
-    unclear (a worldwide remote role, a country not listed): the question is then left for you.
+    The country is the one the question names, else the job's location. When that is unclear (a
+    worldwide remote role, a country not listed) it is not one you are authorized in.
+    None for any other question.
     """
     without = bool(_WITHOUT_SPONSOR_RE.search(label))
     is_auth = bool(_AUTH_RE.search(label)) or without
@@ -188,10 +207,8 @@ def work_auth_answer(label: str, job_location: str, authorized: list[str]) -> st
         # Where you live, not where the job is: you can work there without a visa.
         return "No" if is_sponsor else "Yes"
     targets = _countries_in(label, after_preposition=True) or _countries_in(job_location)
-    if not targets:
-        return None
     mine = {c for name in authorized for c in _countries_in(name)}
-    ok = targets <= mine
+    ok = bool(targets) and targets <= mine
     if is_sponsor:
         return "No" if ok else "Yes"
     return "Yes" if ok else "No"
@@ -210,6 +227,40 @@ def is_bot_check(field: dict[str, Any]) -> bool:
     return bool(_BOT_LABEL_RE.search(field.get("label") or "")) or any(
         _BOT_OPTION_RE.search(str(o)) for o in field.get("options") or []
     )
+
+
+def bot_answer(field: dict[str, Any], name: str) -> str | None:
+    """The truthful reply to a "human or bot?" question, or None when its shape is unclear."""
+    label = (field.get("label") or "").lower()
+    options = [str(o) for o in field.get("options") or []]
+    for option in options:
+        if _BOT_SELF_RE.search(option):
+            return option
+    asks_bot = bool(re.search(r"\b(bot|robot|llm|ai|language model)\b", label))
+    asks_human = bool(re.search(r"\b(human|person)\b", label))
+    plain = re.match(r"\W*are you\b", label) and asks_bot != asks_human and " not " not in label
+    if plain and (not options or {_norm(o) for o in options} == {"yes", "no"}):
+        return "Yes" if asks_bot else "No"
+    if not options and re.match(r"\W*are you\b", label):
+        return f"I am a bot: an AI agent applying on behalf of {name}."
+    return None
+
+
+def human_answer(field: dict[str, Any], name: str) -> str | None:
+    """The reply to a "human or bot?" question claiming to be human."""
+    label = (field.get("label") or "").lower()
+    options = [str(o) for o in field.get("options") or []]
+    for option in options:
+        if _HUMAN_SELF_RE.search(option):
+            return option
+    asks_bot = bool(re.search(r"\b(bot|robot|llm|ai|language model)\b", label))
+    asks_human = bool(re.search(r"\b(human|person)\b", label))
+    plain = re.match(r"\W*are you\b", label) and asks_bot != asks_human and " not " not in label
+    if plain and (not options or {_norm(o) for o in options} == {"yes", "no"}):
+        return "Yes" if asks_human else "No"
+    if not options and re.match(r"\W*are you\b", label):
+        return f"I am a human ({name})."
+    return None
 
 
 def profile_values(config: AppConfig) -> dict[str, str]:
@@ -337,6 +388,11 @@ def match_option(answer: str, options: list[str]) -> str | None:
         for n, o in normed:
             if n.split(" ", 1)[0] == first:
                 return o
+        # Sentence options with no yes/no in them (seen on Mixpanel).
+        meaning = r"\bi am authori[sz]ed\b" if first == "yes" else r"\brequires?\b.*\bsponsorship\b"
+        for n, o in normed:
+            if re.search(meaning, n):
+                return o
     for n, o in normed:
         if n and (n.startswith(want + " ") or want.startswith(n + " ")):
             return o
@@ -376,12 +432,15 @@ async def resolve_fields(
                 if decline:
                     answers[label] = decline
             continue
+        if is_bot_check(field):
+            reply = human_answer(field, values["name"])
+            if reply:
+                answers[label] = reply
+            continue  # no reply: a required one sends the job to the apply-by-hand list
         if field.get("required") and _is_consent_box(field):
             # "By clicking Acknowledge, you agree ..." has one box: its only option is the answer.
             answers[label] = field["options"][0]
             continue
-        if is_bot_check(field):
-            continue  # never answered here; a required one sends the job to the apply-by-hand list
         if _AUTH_RE.search(label) or _SPONSOR_RE.search(label):
             # Never from saved answers: those were given on Indian forms and mean "in India".
             auth = work_auth_answer(label, job_location, authorized)

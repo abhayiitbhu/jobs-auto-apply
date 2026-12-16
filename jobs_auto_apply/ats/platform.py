@@ -162,7 +162,7 @@ def choose_jobs(config: AppConfig, jobs: list[JobListing], score=None) -> list[J
     or by Claude's fit check are dropped.
     """
     from ..fit_check import FitCheckUnavailable, batch_size, check_fit
-    from ..jd_match import jd_skip_reason, resume_jd_score
+    from ..jd_match import jd_skip_reason, resume_jd_score, title_bonus
     from ..job_selection import company_cap, load_applied_companies, load_applied_company_counts
     from ..pacing import applied_today
     from ..salary import salary_skip_reason
@@ -186,6 +186,8 @@ def choose_jobs(config: AppConfig, jobs: list[JobListing], score=None) -> list[J
         except Exception as exc:
             logger.warning("JD match unavailable for %s @ %s: %s", job.title, job.company, exc)
             value = None
+        if value is not None:
+            value += title_bonus(config, job.title)  # same lift jd_skip_reason gives below
         if value is not None and value < minimum:
             remember(config, job, f"JD match {value:.2f} below {minimum:.2f}")
             continue

@@ -79,8 +79,29 @@ class ApplyTest(unittest.IsolatedAsyncioTestCase):
         self.config = SimpleNamespace(base_dir=base, applied_jobs_path=base / "data" / "applied_jobs.json")
         self.job = JobListing(job_id="abc", title="Backend", company="Acme", url=URL, source="japandev")
 
+        self.verdicts = {"abc": None}
+        self.wanted = True
+        for name, fake in (
+            ("check_fit", lambda _c, _jobs: self.verdicts),
+            ("title_wanted", lambda _c, _title: self.wanted),
+            ("remember", lambda *_a: None),
+        ):
+            p = patch.object(japandev, name, fake, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
     def data(self, **fields):
         return japandev.job_data(page_html(**fields), URL)
+
+    async def test_irrelevant_job_is_neither_applied_nor_listed(self):
+        lever = AsyncMock(return_value=True)
+        for wanted, verdicts in ((False, {"abc": None}), (True, {"abc": "only a partial match"}), (True, {})):
+            self.wanted, self.verdicts = wanted, verdicts
+            for data in (self.data(application_url=LEVER), self.data(application_email="acme@japan-dev.com")):
+                with patch.dict(japandev.APPLY, {"lever": lever}):
+                    self.assertIsNone(await japandev.apply(None, self.job, self.config, data, "the JD"))
+        lever.assert_not_awaited()
+        self.assertEqual(load_manual(self.config.base_dir), {})
 
     async def test_ats_link_goes_to_the_ats_form(self):
         lever = AsyncMock(return_value=True)
@@ -134,6 +155,66 @@ class RoutingTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result)
         apply.assert_not_awaited()
         self.assertEqual(remember.call_args.args[2], "Japanese required")
+
+
+class ChooseJobsTest(unittest.IsolatedAsyncioTestCase):
+    """Local gates first, then one Claude call per batch; apply does not judge a batched job again."""
+
+    async def choose(self, jobs, *, wanted=lambda t: True, similarity="", batch=20):
+        pages = {job.url: page_html(slug=job.url.rsplit("/", 1)[-1], title=f"{job.job_id} Engineer") for job in jobs}
+        page = SimpleNamespace(url="")
+
+        async def goto(pg, url):
+            pg.url = url
+
+        page.content = AsyncMock(side_effect=lambda: pages[page.url])
+        calls = []
+
+        def check(_config, batch_jobs):
+            calls.append([j.job_id for j in batch_jobs])
+            return {
+                j.job_id: ("Claude fit check: only a weak match" if j.job_id == "weak" else None) for j in batch_jobs
+            }
+
+        config = SimpleNamespace(ats=SimpleNamespace(claude_fit_check=True, fit_check_batch_size=batch))
+        remembered = []
+        with (
+            patch("jobs_auto_apply.page_load.goto_settled", goto),
+            patch("jobs_auto_apply.jd.extract_job_description", AsyncMock(return_value="the JD")),
+            patch("jobs_auto_apply.jd_match.jd_skip_reason", lambda *_a, **_k: similarity),
+            patch("jobs_auto_apply.salary.salary_skip_reason", lambda *_a, **_k: ""),
+            patch("jobs_auto_apply.skip_ledger.unknown_only", lambda _c, js: js),
+            patch.object(japandev, "title_wanted", lambda _c, t: wanted(t)),
+            patch.object(japandev, "check_fit", check),
+            patch.object(japandev, "remember", lambda _c, job, reason: remembered.append((job.job_id, reason))),
+        ):
+            kept = await japandev.choose_jobs(page, config, jobs)
+        return kept, calls, remembered
+
+    def jobs(self, *ids):
+        return [JobListing(job_id=i, title="slug", company="Acme", url=f"{URL}-{i}", source="japandev") for i in ids]
+
+    async def test_batches_and_drops_claude_misfits(self):
+        kept, calls, remembered = await self.choose(self.jobs("a", "weak", "b", "c"), batch=3)
+        self.assertEqual(calls, [["a", "weak", "b"], ["c"]])
+        self.assertEqual([j.job_id for j in kept], ["a", "b", "c"])
+        self.assertEqual(kept[0].title, "a Engineer")  # the job data's title, not the slug
+        self.assertTrue(kept[0].meta["fit_checked"])
+        self.assertEqual(kept[0].meta["jd"], "the JD")
+        self.assertEqual(remembered, [("weak", "Claude fit check: only a weak match")])
+
+    async def test_title_and_similarity_gates_run_before_claude(self):
+        kept, calls, _ = await self.choose(self.jobs("a", "b"), wanted=lambda t: t.startswith("a"))
+        self.assertEqual(calls, [["a"]])
+        kept, calls, remembered = await self.choose(self.jobs("a"), similarity="JD match 0.40 below 0.65")
+        self.assertEqual((kept, calls), ([], []))
+        self.assertEqual(remembered, [("a", "JD match 0.40 below 0.65")])
+
+    async def test_batched_job_is_not_judged_again_at_apply(self):
+        job = self.jobs("a")[0]
+        job.meta["fit_checked"] = True
+        with patch.object(japandev, "check_fit", side_effect=AssertionError("judged twice")):
+            self.assertTrue(await japandev.relevant(SimpleNamespace(), job, "the JD"))
 
 
 if __name__ == "__main__":

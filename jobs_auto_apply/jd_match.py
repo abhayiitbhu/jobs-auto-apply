@@ -112,6 +112,22 @@ def resume_jd_score(config: AppConfig, jd: str) -> float | None:
 
 
 SPONSOR_BONUS = 0.05  # score lift for a job that offers visa sponsorship or relocation
+TITLE_BONUS = 0.10  # score lift for a job titled with the candidate's stack or a target role
+
+
+def title_bonus(config: AppConfig, title: str) -> float:
+    """``TITLE_BONUS`` when the title names a telling core skill (weight 1.5+), a target role
+    or "Backend". The JD embedding underrates short, generic ads for exactly the right job
+    ("Sr Java Developer" scored 0.50); infra-only words (AWS, Docker) earn nothing."""
+    profile = getattr(config, "profile", None)
+    if profile is None or not title:
+        return 0.0
+    weights = {k.lower(): v for k, v in (getattr(profile, "skill_weights", None) or {}).items()}
+    skills = getattr(profile, "core_skills", None) or []
+    telling = [s for s in skills if weights.get(s.lower(), DEFAULT_SKILL_WEIGHT) >= 1.5]
+    names = [*telling, *(getattr(profile, "target_roles", None) or []), "Backend"]
+    return TITLE_BONUS if skills_in(title or "", names) else 0.0
+
 
 _FOREIGN = r"(?:the )?(?:united states|u\.?s\.?a?\.?|uk|united kingdom|eu|european union|canada|australia)"
 _NO_SPONSORSHIP = re.compile(
@@ -259,7 +275,16 @@ def jd_skip_reason(
         return None
     if signal == "offered":
         score += SPONSOR_BONUS
-    logger.info("JD match %.2f (min %.2f)%s: %s", score, minimum, " +sponsor" if signal == "offered" else "", title)
+    lift = title_bonus(config, title)
+    score += lift
+    logger.info(
+        "JD match %.2f (min %.2f)%s%s: %s",
+        score,
+        minimum,
+        " +sponsor" if signal == "offered" else "",
+        " +title" if lift else "",
+        title,
+    )
     if score < minimum:
         return f"JD match {score:.2f} below {minimum:.2f}"
     return None

@@ -290,11 +290,8 @@ application:
   rag_answer_questions: true   # RAG suggestions feed LLM; still requires llm.min_confidence or question is queued
   one_job_per_company: true   # startup boards (Wellfound, YC, Cutshort, TokyoDev): one role per company
   # Every platform shares one budget per company, so its recruiters are not flooded:
-  # one apply per role (same title posted per city = one), ceil(sqrt(fitting openings seen))
-  # applies per company in the window (1 opening: 1, 4: 2, 25: 5, 100: 10), spread over days.
-  company_window_days: 30
-  company_max_per_window: 10   # 0 = no window budget (one-per-role and per-day cap still apply)
-  company_max_per_day: 2
+  # one apply per role (same title posted per city = one), at most company_max_per_day per company per day.
+  company_max_per_day: 10
   enrich_workers: 1
   dry_run: true
   min_jd_score: 0.45   # skip when JD-vs-resume fit is below this; 0 = off

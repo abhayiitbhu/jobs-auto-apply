@@ -13,15 +13,15 @@ import os
 import re
 import smtplib
 from email.message import EmailMessage
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..company_budget import release, try_claim
 from ..config import AppConfig
 from ..job_selection import company_cap, company_limit_applies, load_applied_companies
-from ..utils import company_key, job_key, load_applied_jobs, save_applied_job, should_skip_company
+from ..utils import JobListing, company_key, job_key, load_applied_jobs, save_applied_job, should_skip_company
 from .boards import html_to_text
 from .http import get_json
-from .manual import load_manual, remove_manual
+from .manual import hold_manual, load_manual, remove_manual
 
 logger = logging.getLogger("job_apply")
 
@@ -153,7 +153,7 @@ def email_leads(config: AppConfig) -> list[tuple[str, dict[str, Any]]]:
             mailed |= load_applied_companies(config.applied_jobs_path, source=source, cap=company_cap(config))
     leads = []
     for key, item in load_manual(config.base_dir).items():
-        if item.get("source") != SOURCE or job_key(SOURCE, key.split(":", 1)[-1]) in done:
+        if item.get("source") != SOURCE or item.get("hold") or job_key(SOURCE, key.split(":", 1)[-1]) in done:
             continue
         company = str(item.get("company") or "")
         if should_skip_company(company, config.profile.skip_companies) or company_key(company) in mailed:
@@ -210,6 +210,28 @@ def build_message(config: AppConfig, *, to: str, subject: str, body: str) -> Ema
     return msg
 
 
+_REWRITES = 2
+
+
+def _checked_note(config: AppConfig, *, company: str, role: str, post: str) -> tuple[str | None, list[str]]:
+    """(note, claims still untrue after the rewrites). The note is sent only when the list is empty."""
+    from ..claim_check import bad_claims
+    from ..llm_answers import generate_hn_email_llm
+
+    body = generate_hn_email_llm(config, company=company, role=role, post=post)
+    named: list[str] = []  # every claim rejected so far, so a rewrite does not bring one back
+    for attempt in range(_REWRITES + 1):
+        if not body or body.strip().upper().startswith("SKIP"):
+            return body, []
+        problems = bad_claims(config, body, ignore=(company, role), source=post)
+        if not problems or attempt == _REWRITES:
+            return body, problems
+        logger.info("HN: rewriting the note to %s: %s", company, "; ".join(problems))
+        named = list(dict.fromkeys(named + problems))
+        body = generate_hn_email_llm(config, company=company, role=role, post=post, draft=body, fix=named)
+    return body, []
+
+
 def _post_text(post_id: str) -> str:
     try:
         payload = get_json(_HN_ITEM.format(id=post_id)) or {}
@@ -217,6 +239,19 @@ def _post_text(post_id: str) -> str:
         logger.debug("HN post %s unreadable: %s", post_id, exc)
         return ""
     return html_to_text(str(payload.get("text") or ""))
+
+
+def _fit_listing(post_id: str, item: dict[str, Any], *, role: str, post: str) -> JobListing:
+    header = str(item.get("title") or "")
+    return JobListing(
+        job_id=post_id,
+        title=role or header,
+        company=str(item.get("company") or ""),
+        url=str(item.get("url") or ""),
+        source=SOURCE,
+        description=post,
+        meta={"location": header, "remote": "remote" in header.lower()},
+    )
 
 
 def _send(config: AppConfig, password: str, msg: EmailMessage) -> None:
@@ -227,8 +262,8 @@ def _send(config: AppConfig, password: str, msg: EmailMessage) -> None:
 
 def send_hn_emails(config: AppConfig) -> int:
     """Mail up to today's remaining limit of HN posts; returns how many were sent."""
-    from ..llm_answers import generate_hn_email_llm
-    from ..pacing import applied_today, record_applied
+    from ..fit_check import FitCheckUnavailable, batch_size, check_fit
+    from ..pacing import applied_today
 
     if not config.ats.hn_email:
         return 0
@@ -249,62 +284,147 @@ def send_hn_emails(config: AppConfig) -> int:
     room = max(0, config.ats.hn_email_daily_limit - applied_today(config, SOURCE))
     sent = 0
     mailed: set[str] = set()
-    for key, item in leads:
-        if sent >= room:
+    waiting = iter(leads)
+    while sent < room:
+        batch = _screened_batch(config, waiting, mailed, size=batch_size(config))
+        if not batch:
             break
+        try:
+            verdicts = check_fit(config, [lead.listing for lead in batch])
+        except FitCheckUnavailable as exc:
+            logger.warning("Claude fit check unavailable, holding the remaining HN posts for the next run: %s", exc)
+            break
+        for lead in batch:
+            if sent >= room:
+                break  # judged fit but not mailed: judged again on the next run
+            try:
+                sent += _mail_lead(config, password, lead, verdicts, mailed)
+            except _LoginRefused:
+                return sent
+    return sent
+
+
+class _Lead(NamedTuple):
+    key: str
+    item: dict[str, Any]
+    post: str
+    role: str
+    listing: JobListing
+
+
+def _screened_batch(config: AppConfig, waiting, mailed: set[str], *, size: int) -> list[_Lead]:
+    """Up to ``size`` posts that pass the local gates (title rules, resume similarity), for one Claude call.
+
+    A post the title rules or the similarity score turn down goes in the skip ledger: it is looked at
+    again only when those rules change.
+    """
+    from ..fit_check import fit_check_enabled
+    from ..jd_match import jd_skip_reason
+    from ..skip_ledger import known_skips, remember_key
+    from .discover import title_wanted
+
+    skipped = known_skips(config)
+    batch: list[_Lead] = []
+    for key, item in waiting:
         post_id = key.split(":", 1)[-1]
-        post = _post_text(post_id) or str(item.get("note") or "")
-        if unfit_post(str(item.get("title") or ""), post):
-            logger.info("HN: not emailing %s, not an engineering job (sales or commission only)", item.get("company"))
+        if job_key(SOURCE, post_id) in skipped:
             continue
-        to = pick_address(post) or pick_address(str(item.get("note") or ""))
+        text = _post_text(post_id)
+        if not text and fit_check_enabled(config):
+            continue  # the stored note holds too little to judge; try again next run
+        post = text or str(item.get("note") or "")
+        header = str(item.get("title") or "")
         company = str(item.get("company") or "")
-        role = pick_role(config, str(item.get("title") or ""))
-        # "HN post" stands in for a company name that could not be read: not one employer.
+        if unfit_post(header, post):
+            logger.info("HN: not emailing %s, not an engineering job (sales or commission only)", company)
+            continue
+        role = pick_role(config, header)
         employer = "" if company == "HN post" else company
         if company_limit_applies(config, SOURCE) and company_key(employer) in mailed:
             continue
-        claim, reason = try_claim(config, source=SOURCE, company=employer, title=role)
-        if claim is None:
-            logger.info("HN: not emailing %s, company budget: %s", company, reason)
+        listing = _fit_listing(post_id, item, role=role, post=post)
+        reason = "" if not role or title_wanted(config, role) else f"title filter: {role!r}"
+        reason = reason or jd_skip_reason(config, role or header, post, meta=listing.meta) or ""
+        if reason:
+            logger.info("HN: not emailing %s, %s", company, reason)
+            remember_key(config, job_key(SOURCE, post_id), reason)
             continue
-        body = generate_hn_email_llm(config, company=company, role=role, post=post)
+        batch.append(_Lead(key, item, post, role, listing))
+        if len(batch) >= size:
+            break
+    return batch
+
+
+def _mail_lead(config: AppConfig, password: str, lead: _Lead, verdicts: dict, mailed: set[str]) -> int:
+    """1 when the post was mailed, else 0 (a dry run mails nothing). Raises ``_LoginRefused``."""
+    from ..pacing import record_applied
+    from ..skip_ledger import remember_key
+
+    key, item, post, role = lead.key, lead.item, lead.post, lead.role
+    post_id = lead.listing.job_id
+    company = str(item.get("company") or "")
+    # "HN post" stands in for a company name that could not be read: not one employer.
+    employer = "" if company == "HN post" else company
+    if post_id not in verdicts:
+        logger.warning("Claude fit check gave no verdict, holding HN post %s @ %s", role, company)
+        return 0
+    reason = verdicts[post_id]
+    if reason:
+        logger.info("HN: not emailing %s, %s", company, reason)
+        if not config.application.dry_run:
+            hold_manual(config.base_dir, key, reason)
+        return 0
+    if company_limit_applies(config, SOURCE) and company_key(employer) in mailed:
+        return 0
+    to = pick_address(post) or pick_address(str(item.get("note") or ""))
+    claim, reason = try_claim(config, source=SOURCE, company=employer, title=role)
+    if claim is None:
+        logger.info("HN: not emailing %s, company budget: %s", company, reason)
+        return 0
+    try:
+        body, problems = _checked_note(config, company=company, role=role, post=post)
+        if problems:
+            reason = f"email draft made untrue claims: {'; '.join(problems)}"
+            logger.warning("HN: not emailing %s, %s; will try again next run", company, reason)
+            return 0
         if body and body.strip().upper().startswith("SKIP"):
-            logger.info("HN: not emailing %s, the role does not match the profile", company)
-            release(claim)
-            continue
+            reason = "note writer: the role does not match the profile"
+            logger.info("HN: not emailing %s, %s", company, reason)
+            if not config.application.dry_run:
+                remember_key(config, job_key(SOURCE, post_id), reason)
+            return 0
+        if not body:
+            logger.warning("HN: no note written for %s, will try again next run", company)
+            return 0
+        subject = f"Application: {role or 'Software Engineer'} ({config.user.name}, via HN Who is hiring)"
+        body = fix_greeting(body, company=company, post=post)
+        msg = build_message(config, to=to, subject=subject, body=body)
+        if config.application.dry_run:
+            logger.info("[DRY RUN] Would email %s about %s @ %s:\n%s", to, role, company, body)
+            return 0
+        logger.info("HN: emailing %s about %s @ %s:\n%s", to, role, company, body)
         try:
-            if not body:
-                logger.warning("HN: no note written for %s, will try again next run", company)
-                continue
-            subject = f"Application: {role or 'Software Engineer'} ({config.user.name}, via HN Who is hiring)"
-            body = fix_greeting(body, company=company, post=post)
-            msg = build_message(config, to=to, subject=subject, body=body)
-            if config.application.dry_run:
-                logger.info("[DRY RUN] Would email %s about %s @ %s:\n%s", to, role, company, body)
-                continue
-            logger.info("HN: emailing %s about %s @ %s:\n%s", to, role, company, body)
-            try:
-                _send(config, password, msg)
-            except smtplib.SMTPAuthenticationError as exc:
-                logger.warning(
-                    "HN: Gmail refused the login for %s (%s). Check the app password.", config.user.email, exc
-                )
-                return sent
-            except (smtplib.SMTPException, OSError) as exc:
-                logger.warning("HN: could not email %s about %s: %s", to, company, exc)
-                continue
-            save_applied_job(
-                config.applied_jobs_path,
-                job_key(SOURCE, post_id),
-                {"source": SOURCE, "title": role, "company": company, "url": item.get("url"), "email": to},
-            )
-            record_applied(config, SOURCE)
-            remove_manual(config.base_dir, key)
-        finally:
-            release(claim)
-        if employer:
-            mailed.add(company_key(employer))
-        sent += 1
-        logger.info("Applied by email: %s @ %s, sent to %s", role or "role", company, to)
-    return sent
+            _send(config, password, msg)
+        except smtplib.SMTPAuthenticationError as exc:
+            logger.warning("HN: Gmail refused the login for %s (%s). Check the app password.", config.user.email, exc)
+            raise _LoginRefused from exc
+        except (smtplib.SMTPException, OSError) as exc:
+            logger.warning("HN: could not email %s about %s: %s", to, company, exc)
+            return 0
+        save_applied_job(
+            config.applied_jobs_path,
+            job_key(SOURCE, post_id),
+            {"source": SOURCE, "title": role, "company": company, "url": item.get("url"), "email": to},
+        )
+        record_applied(config, SOURCE)
+        remove_manual(config.base_dir, key)
+    finally:
+        release(claim)
+    if employer:
+        mailed.add(company_key(employer))
+    logger.info("Applied by email: %s @ %s, sent to %s", role or "role", company, to)
+    return 1
+
+
+class _LoginRefused(Exception):
+    """Gmail refused the app password: no further post can be sent this run."""

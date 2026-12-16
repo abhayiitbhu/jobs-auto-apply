@@ -73,7 +73,7 @@ class WorkForUsTest(unittest.TestCase):
         label = "Are you legally authorized to work for us?"
         self.assertEqual(work_auth_answer(label, "Remote - India", ["India"]), "Yes")
         sponsor = "Will you require visa sponsorship to work for us?"
-        self.assertIsNone(work_auth_answer(sponsor, "Remote", ["India"]))
+        self.assertEqual(work_auth_answer(sponsor, "Remote - India", ["India"]), "No")
 
     def test_us_the_country_still_read(self):
         for label in ("Are you authorized to work in the US?", "Are you authorized to work in the us?"):
@@ -121,9 +121,12 @@ class HnEmailRespectsCompanyRulesTest(unittest.TestCase):
     def setUp(self):
         company_budget._inflight.clear()
         self.config = _config()
+        (self.config.base_dir / "profile").mkdir(exist_ok=True)
+        (self.config.base_dir / "profile" / "resume_facts.yaml").write_text("name: A B\n")
         self.config.resume.path = "data/resume.pdf"
         self.config.resume_path.write_bytes(b"%PDF-1.4 test")
         self.config.application.dry_run = False
+        self.config.ats.claude_fit_check = False  # never call the real claude command
         self.config.ats.gmail_app_password = "abcd efgh ijkl mnop"
         self.sent = []
         for target, name, value in (

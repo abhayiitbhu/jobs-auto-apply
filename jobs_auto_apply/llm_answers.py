@@ -1577,8 +1577,13 @@ def generate_founder_note_llm(config: AppConfig, *, founder: str, job_title: str
     return _drop_unearned_tech(text, config) or None
 
 
-def generate_hn_email_llm(config: AppConfig, *, company: str, role: str, post: str) -> str | None:
-    """Body of an application email answering a Hacker News "Who is hiring" post. ``None`` if the LLM is unavailable."""
+def generate_hn_email_llm(
+    config: AppConfig, *, company: str, role: str, post: str, draft: str = "", fix: list[str] | None = None
+) -> str | None:
+    """Body of an application email answering a Hacker News "Who is hiring" post. ``None`` if the LLM is unavailable.
+
+    ``fix`` lists the claims in an earlier ``draft`` that are not true; the note is rewritten without them.
+    """
     model = _chat_model(config, num_predict=max(config.llm.max_tokens, 420))
     if model is None:
         return None
@@ -1604,15 +1609,20 @@ def generate_hn_email_llm(config: AppConfig, *, company: str, role: str, post: s
         )
     )
     try:
-        reply = model.invoke([system, HumanMessage(content=f"Hacker News post:\n{post[:3000]}")])
+        request = f"Hacker News post:\n{post[:3000]}"
+        if fix:
+            request += (
+                f"\n\nYour earlier draft:\n{draft}\n\nThese claims in it are not true. Rewrite it without them:\n- "
+                + "\n- ".join(fix)
+            )
+        reply = model.invoke([system, HumanMessage(content=request)])
     except Exception as exc:
         logger.warning("HN email LLM failed: %s", exc)
         return None
     raw_text = str(reply.content or "").strip()
     if raw_text.upper().startswith("SKIP"):
         return "SKIP"
-    text = polish(model, config, humanize(raw_text), company=company)
-    return _drop_unearned_tech(text, config) or None
+    return polish(model, config, humanize(raw_text), company=company) or None
 
 
 def generate_cover_letter_llm(

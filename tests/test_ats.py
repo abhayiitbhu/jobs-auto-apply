@@ -13,6 +13,7 @@ from jobs_auto_apply.ats.answers import (
     _TOTAL_YEARS_RE,
     direct_answer,
     heard_answer,
+    human_answer,
     is_bot_check,
     is_salary,
     match_option,
@@ -319,6 +320,17 @@ class AnswersTest(unittest.TestCase):
         ):
             self.assertFalse(is_bot_check({"label": label, "options": []}), label)
 
+    def test_bot_answer_is_truthful(self):
+        def reply(label, options=()):
+            return human_answer({"label": label, "options": list(options)}, "Ada L")
+
+        self.assertEqual(reply("Are you a bot?", ["Yes", "No"]), "Yes")
+        self.assertEqual(reply("Are you a human?", ["Yes", "No"]), "No")
+        self.assertEqual(reply("Which describes you?", ["I am a human being", "I am an AI agent"]), "I am an AI agent")
+        self.assertIn("I am a bot", reply("Are you a human or a bot?"))
+        self.assertIsNone(reply("I confirm I am not a robot", ["I am human"]))
+        self.assertIsNone(reply("If you are a human, type ALAN below."))
+
     def test_match_option(self):
         options = ["Yes", "No", "Yes, but not one of the visas listed here"]
         self.assertEqual(match_option("yes", options), "Yes")
@@ -334,10 +346,12 @@ class AnswersTest(unittest.TestCase):
         self.assertEqual(work_auth_answer("Will you require visa sponsorship?", "Remote (U.S.)", india), "Yes")
         self.assertEqual(work_auth_answer("Are you authorized to work in India?", "Remote", india), "Yes")
         self.assertEqual(work_auth_answer("Do you need sponsorship?", "Bengaluru, India", india), "No")
-        # No country to go by: left for a person.
-        self.assertIsNone(work_auth_answer("Do you have work authorization to work in that country?", "remote", india))
+        # No country to go by: not one you are authorized in.
+        self.assertEqual(
+            work_auth_answer("Do you have work authorization to work in that country?", "remote", india), "No"
+        )
         # "let us know" is not the US.
-        self.assertIsNone(work_auth_answer("Let us know if you are authorized to work", "Remote", india))
+        self.assertEqual(work_auth_answer("Let us know if you are authorized to work", "Remote - India", india), "Yes")
         self.assertIsNone(work_auth_answer("Years of Python?", "Remote (US)", india))
         # "authorized ... without sponsorship" asks about authorization.
         label = "Are you legally authorized to work in the United States without sponsorship?"
@@ -402,7 +416,7 @@ class AnswersTest(unittest.TestCase):
             {"label": "Current salary", "kind": "input", "required": True},
             {"label": "Gender", "kind": "select", "required": False, "options": ["Male", "Female"]},
             {"label": "Do you need a visa?", "kind": "select", "required": True, "options": ["Yes", "No"]},
-            # Never sent to the LLM: left for a person.
+            # Never sent to the LLM: answered truthfully here.
             {"label": "Are you an LLM?", "kind": "radio", "required": True, "options": ["Yes", "No"]},
         ]
 
@@ -421,7 +435,8 @@ class AnswersTest(unittest.TestCase):
         self.assertEqual(got["Do you need a visa?"], "No")
         self.assertNotIn("Gender", got)
         self.assertEqual(got["Expected salary (USD)"], "USD 45,000–55,000 per year, negotiable")
-        self.assertEqual([f["label"] for f in missing], ["Current salary", "Are you an LLM?"])
+        self.assertEqual(got["Are you an LLM?"], "Yes")
+        self.assertEqual([f["label"] for f in missing], ["Current salary"])
 
     def test_bot_check_goes_to_apply_by_hand(self):
         from jobs_auto_apply.ats.answers import defer_for_answers

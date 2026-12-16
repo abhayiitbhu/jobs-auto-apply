@@ -374,10 +374,8 @@ class ApplicationConfig(JsonSchemaMixin):
     one_job_per_company: bool = True
     company_max_per_platform: int = 1  # applies to one company on one platform, when one_job_per_company is on
     # Per-company budget shared by all platforms (see company_budget.py): one apply per role,
-    # ceil(sqrt(openings seen)) applies per company in the window, spread over days.
-    company_window_days: int = 30
-    company_max_per_window: int = 10  # 0 = no per-company window budget (per-day cap still applies)
-    company_max_per_day: int = 2
+    # at most company_max_per_day applies per company per day. No time window.
+    company_max_per_day: int = 10
     enrich_workers: int = 4
     pipeline_apply: bool = True
     platform_delays: PlatformDelaysConfig = field(default_factory=PlatformDelaysConfig)
@@ -1093,9 +1091,7 @@ def load_config(path: Path) -> AppConfig:
             rag_answer_questions=bool(application.get("rag_answer_questions", True)),
             one_job_per_company=bool(application.get("one_job_per_company", True)),
             company_max_per_platform=max(1, int(application.get("company_max_per_platform", 1))),
-            company_window_days=max(1, int(application.get("company_window_days", 30))),
-            company_max_per_window=int(application.get("company_max_per_window", 10)),
-            company_max_per_day=max(1, int(application.get("company_max_per_day", 2))),
+            company_max_per_day=max(1, int(application.get("company_max_per_day", 10))),
             enrich_workers=int(application.get("enrich_workers", 4)),
             pipeline_apply=bool(application.get("pipeline_apply", True)),
             platform_delays=_platform_delays(application.get("platform_delays", {})),

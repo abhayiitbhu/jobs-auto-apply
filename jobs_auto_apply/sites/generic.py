@@ -342,7 +342,9 @@ async def apply_to_site_job(
     else:
         target = job.external_url
         jd = ""
-        if spec.key == "japandev":
+        if spec.key == "japandev" and job.meta.get("japandev_data"):
+            data = job.meta["japandev_data"]  # read and judged by japandev.choose_jobs
+        elif spec.key == "japandev":
             await goto_settled(page, job.url)
             data = japandev.job_data(await page.content(), job.url)
         if data:
@@ -352,7 +354,7 @@ async def apply_to_site_job(
                 logger.info("Skipping %s job: %s — %s", spec.label, job.title, reason)
                 remember(config, job, reason)
                 return None
-            jd = await extract_job_description(page)
+            jd = job.meta.get("jd") or await extract_job_description(page)
             target = job.url
         elif not (target and _is_offsite(target, spec.origin)):
             await goto_settled(page, job.url)
@@ -442,6 +444,9 @@ def make_apply_batch(key: str):
         elif key == "ats":
             # Daily cap: rank by resume match and spend it on the best fits first.
             jobs = await asyncio.to_thread(ats_platform.choose_jobs, config, jobs)
+        elif key == "japandev":
+            # Title rules and resume similarity first, then Claude in batches, before any apply.
+            jobs = await japandev.choose_jobs(page, config, jobs)
         elif key in _OWN_MODULES:
             # Gate before choosing, so a company's best role is one that can actually be applied to.
             jobs = await asyncio.to_thread(_eligible_best, config, jobs)

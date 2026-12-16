@@ -28,7 +28,7 @@ class SuccessfulApplyTest(unittest.TestCase):
             job = SimpleNamespace(source="hirist", job_id="abc", title="t", company="c", url="u")
             config = SimpleNamespace(
                 base_dir=base,
-                application=SimpleNamespace(company_max_per_window=0),
+                application=SimpleNamespace(company_max_per_day=10),
                 applied_jobs_path=base / "applied_jobs.json",
             )
             with (
